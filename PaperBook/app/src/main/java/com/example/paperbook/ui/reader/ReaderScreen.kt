@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,7 +31,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -69,6 +73,8 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.paperbook.app
+import com.example.paperbook.data.ReadingMode
+import com.example.paperbook.ui.EyeCareBg
 import com.example.paperbook.pdf.PageText
 import com.example.paperbook.pdf.PdfSession
 import com.example.paperbook.ui.Brass
@@ -100,6 +106,8 @@ fun ReaderScreen(bookId: String, onBack: () -> Unit) {
     }
     DisposableEffect(session) { onDispose { session.close() } }
     SystemBarsLight(true)
+    val prefs = app.prefs
+    val mode = prefs.mode
     val eInk = isEInk()
     var flash by remember { mutableStateOf(false) }
     var turnsSinceRefresh by remember { mutableIntStateOf(0) }
@@ -143,7 +151,15 @@ fun ReaderScreen(bookId: String, onBack: () -> Unit) {
         pageText = session.text(page)
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(if (eInk) Color.White else Color(0xFF2B1A10))) {
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(
+            when (mode) {
+                ReadingMode.EINK -> Color.White
+                ReadingMode.EYE_CARE -> EyeCareBg
+                ReadingMode.PAPER -> Color(0xFF2B1A10)
+            }
+        )
+    ) {
         val w = constraints.maxWidth.toFloat()
         val h = constraints.maxHeight.toFloat()
         val area = with(density) {
@@ -210,7 +226,7 @@ fun ReaderScreen(bookId: String, onBack: () -> Unit) {
             selection = null
             page = target
             turnsSinceRefresh += 1
-            if (turnsSinceRefresh >= 8) {
+            if (mode == ReadingMode.EINK && turnsSinceRefresh >= 8) {
                 turnsSinceRefresh = 0
                 flash = true
             }
@@ -304,7 +320,7 @@ fun ReaderScreen(bookId: String, onBack: () -> Unit) {
         Canvas(
             Modifier
                 .fillMaxSize()
-                .pointerInput(w, h, pageCount, eInk) {
+                .pointerInput(w, h, pageCount, eInk, mode) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         if (animating) return@awaitEachGesture
@@ -378,7 +394,7 @@ fun ReaderScreen(bookId: String, onBack: () -> Unit) {
             } else {
                 val img = pages[cur]
                 val r = rectFor(img)
-                drawBookPage(cur, img, r, eInk)
+                drawBookPage(cur, img, r, mode)
                 val sel = selection
                 val t = pageText
                 if (sel != null && t != null && r != null) {
@@ -401,6 +417,7 @@ fun ReaderScreen(bookId: String, onBack: () -> Unit) {
                     }
                 }
             }
+            drawComfortOverlay(prefs.warmth, prefs.dim)
         }
 
         if (flash) Box(Modifier.fillMaxSize().background(Color.Black))
@@ -417,9 +434,15 @@ fun ReaderScreen(bookId: String, onBack: () -> Unit) {
         // 上下工具列（撳中間顯示）
         val chromeEnter = if (eInk) EnterTransition.None else fadeIn()
         val chromeExit = if (eInk) ExitTransition.None else fadeOut()
-        val chromeBg = if (eInk) Color.White else Color(0xEE2B1A10)
-        val chromeFg = if (eInk) Color.Black else Cream
-        val chromeBorder = if (eInk) BorderStroke(1.dp, Color.Black) else null
+        val chromeBg = if (eInk) MaterialTheme.colorScheme.background else Color(0xEE2B1A10)
+        val chromeFg = if (eInk) MaterialTheme.colorScheme.onBackground else Cream
+        val chromeBorder = if (eInk) BorderStroke(1.dp, chromeFg) else null
+        val accent = if (eInk) chromeFg else Brass
+        val sliderColors = SliderDefaults.colors(
+            thumbColor = accent,
+            activeTrackColor = accent,
+            inactiveTrackColor = chromeFg.copy(alpha = 0.25f),
+        )
         AnimatedVisibility(showChrome, enter = chromeEnter, exit = chromeExit, modifier = Modifier.align(Alignment.TopCenter)) {
             Surface(color = chromeBg, contentColor = chromeFg, border = chromeBorder, modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -435,11 +458,8 @@ fun ReaderScreen(bookId: String, onBack: () -> Unit) {
                         fontSize = 17.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f).padding(end = 4.dp),
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
                     )
-                    TextButton(onClick = { app.prefs.updateEInk(!eInk) }) {
-                        Text(if (eInk) "E Ink：開" else "E Ink：關", color = chromeFg)
-                    }
                 }
             }
         }
@@ -459,11 +479,47 @@ fun ReaderScreen(bookId: String, onBack: () -> Unit) {
                             onValueChange = { slider = it },
                             onValueChangeFinished = { page = slider.roundToInt().coerceIn(0, pageCount - 1) },
                             valueRange = 0f..(pageCount - 1).toFloat(),
-                            colors = if (eInk) SliderDefaults.colors(thumbColor = Color.Black, activeTrackColor = Color.Black, inactiveTrackColor = Color(0xFFBBBBBB))
-                            else SliderDefaults.colors(thumbColor = Brass, activeTrackColor = Brass),
+                            colors = sliderColors,
                         )
                     } else {
                         Spacer(Modifier.height(8.dp))
+                    }
+                    // 閱讀模式
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("模式", fontSize = 13.sp, color = chromeFg.copy(alpha = 0.85f), modifier = Modifier.width(44.dp))
+                        ReadingMode.entries.forEach { m ->
+                            FilterChip(
+                                selected = mode == m,
+                                onClick = { prefs.updateMode(m) },
+                                label = { Text(m.label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    labelColor = chromeFg,
+                                    selectedContainerColor = accent,
+                                    selectedLabelColor = if (eInk) chromeBg else Color(0xFF3A2410),
+                                ),
+                                modifier = Modifier.padding(end = 8.dp),
+                            )
+                        }
+                    }
+                    // 暖色（減藍光）
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("暖色", fontSize = 13.sp, color = chromeFg.copy(alpha = 0.85f), modifier = Modifier.width(44.dp))
+                        Slider(
+                            value = prefs.warmth,
+                            onValueChange = { prefs.updateWarmth(it) },
+                            colors = sliderColors,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    // 額外調暗
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("調暗", fontSize = 13.sp, color = chromeFg.copy(alpha = 0.85f), modifier = Modifier.width(44.dp))
+                        Slider(
+                            value = prefs.dim,
+                            onValueChange = { prefs.updateDim(it) },
+                            colors = sliderColors,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }

@@ -10,6 +10,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import com.example.paperbook.app
+import com.example.paperbook.data.ReadingMode
 import com.example.paperbook.findActivity
 
 val WoodDark = Color(0xFF2B1A10)
@@ -73,13 +74,48 @@ val EInkScheme = lightColorScheme(
     outlineVariant = Color(0xFF888888),
 )
 
-/** 而家係咪 E Ink 模式（會隨設定即時更新）。 */
+/** 護眼：暖灰紙色、深灰字，避免純白強光。 */
+val EyeCareBg = Color(0xFFE6E0D3)
+val EyeCareInk = Color(0xFF2F2B26)
+
+val EyeCareScheme = EInkScheme.copy(
+    primary = EyeCareInk,
+    onPrimary = EyeCareBg,
+    secondary = EyeCareInk,
+    onSecondary = EyeCareBg,
+    primaryContainer = Color(0xFFD3CCBC),
+    secondaryContainer = Color(0xFFD3CCBC),
+    onPrimaryContainer = EyeCareInk,
+    onSecondaryContainer = EyeCareInk,
+    background = EyeCareBg,
+    onBackground = EyeCareInk,
+    surface = EyeCareBg,
+    onSurface = EyeCareInk,
+    surfaceVariant = Color(0xFFDAD3C4),
+    onSurfaceVariant = Color(0xFF4A453E),
+    surfaceContainerLowest = EyeCareBg,
+    surfaceContainerLow = EyeCareBg,
+    surfaceContainer = EyeCareBg,
+    surfaceContainerHigh = Color(0xFFEDE8DD),
+    surfaceContainerHighest = Color(0xFFDAD3C4),
+    outline = Color(0xFF6B655B),
+)
+
 @Composable
-fun isEInk(): Boolean = LocalContext.current.app.prefs.eInk
+fun readingMode(): ReadingMode = LocalContext.current.app.prefs.mode
+
+/** 護眼或 E Ink：簡潔灰階介面、冇動畫（會隨設定即時更新）。 */
+@Composable
+fun isEInk(): Boolean = readingMode() != ReadingMode.PAPER
 
 @Composable
 fun PaperBookTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (isEInk()) EInkScheme else WoodScheme, content = content)
+    val scheme = when (readingMode()) {
+        ReadingMode.PAPER -> WoodScheme
+        ReadingMode.EYE_CARE -> EyeCareScheme
+        ReadingMode.EINK -> EInkScheme
+    }
+    MaterialTheme(colorScheme = scheme, content = content)
 }
 
 /** light = true 時狀態列用深色圖示（配淺色紙張）。 */

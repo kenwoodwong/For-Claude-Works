@@ -33,6 +33,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -93,7 +94,8 @@ fun ShelfScreen(onOpen: (String) -> Unit) {
     var showSettings by remember { mutableStateOf(false) }
     var toDelete by remember { mutableStateOf<Book?>(null) }
     val eInk = isEInk()
-    val fg = if (eInk) Color.Black else Cream
+    val fg = if (eInk) MaterialTheme.colorScheme.onBackground else Cream
+    val bg = MaterialTheme.colorScheme.background
 
     SystemBarsLight(eInk)
 
@@ -111,7 +113,7 @@ fun ShelfScreen(onOpen: (String) -> Unit) {
         }
     }
 
-    Box(Modifier.fillMaxSize().drawBehind { if (eInk) drawRect(Color.White) else drawCabinet() }) {
+    Box(Modifier.fillMaxSize().drawBehind { if (eInk) drawRect(bg) else drawCabinet() }) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, top = 16.dp, bottom = 8.dp),
@@ -167,8 +169,8 @@ fun ShelfScreen(onOpen: (String) -> Unit) {
             onClick = { picker.launch(arrayOf("application/pdf")) },
             icon = { Icon(Icons.Filled.Add, contentDescription = null) },
             text = { Text("加書", fontFamily = FontFamily.Serif) },
-            containerColor = if (eInk) Color.Black else Brass,
-            contentColor = if (eInk) Color.White else Color(0xFF3A2410),
+            containerColor = if (eInk) fg else Brass,
+            contentColor = if (eInk) bg else Color(0xFF3A2410),
             elevation = if (eInk) FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp)
             else FloatingActionButtonDefaults.elevation(),
             modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(20.dp),
@@ -222,7 +224,7 @@ private fun ShelfRow(books: List<Book>, onOpen: (String) -> Unit, onLongPress: (
             }
         }
         if (eInk) {
-            Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(3.dp).background(Color.Black))
+            Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(3.dp).background(MaterialTheme.colorScheme.onBackground))
             Spacer(Modifier.height(10.dp))
         } else {
         // 木層板
@@ -266,7 +268,7 @@ private fun BookCover(book: Book, eInk: Boolean, onClick: () -> Unit, onLongClic
             .aspectRatio(0.68f)
             .then(if (eInk) Modifier.border(1.5.dp, Color.Black, shape) else Modifier.shadow(10.dp, shape))
             .clip(shape)
-            .background(if (eInk) Color.White else Color(0xFF7A4A2A))
+            .background(if (eInk) MaterialTheme.colorScheme.background else Color(0xFF7A4A2A))
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         val img = cover

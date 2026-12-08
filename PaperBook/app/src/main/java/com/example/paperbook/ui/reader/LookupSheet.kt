@@ -38,7 +38,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.paperbook.lookup.LookupService
-import com.example.paperbook.ui.EInkScheme
 import com.example.paperbook.ui.InkBrown
 import com.example.paperbook.ui.PaperColor
 import com.example.paperbook.ui.PaperScheme
@@ -47,7 +46,8 @@ import kotlinx.coroutines.CancellationException
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LookupSheet(text: String, context: String, service: LookupService, eInk: Boolean, onDismiss: () -> Unit) {
-    MaterialTheme(colorScheme = if (eInk) EInkScheme else PaperScheme) {
+    val outer = MaterialTheme.colorScheme
+    MaterialTheme(colorScheme = if (eInk) outer else PaperScheme) {
         var mode by remember { mutableIntStateOf(0) } // 0 = 翻譯, 1 = 解釋
         var result by remember { mutableStateOf<String?>(null) }
         var error by remember { mutableStateOf<String?>(null) }
@@ -68,8 +68,8 @@ fun LookupSheet(text: String, context: String, service: LookupService, eInk: Boo
         ModalBottomSheet(
             onDismissRequest = onDismiss,
             sheetState = rememberModalBottomSheetState(),
-            containerColor = if (eInk) Color.White else PaperColor,
-            contentColor = if (eInk) Color.Black else InkBrown,
+            containerColor = if (eInk) outer.surface else PaperColor,
+            contentColor = if (eInk) outer.onSurface else InkBrown,
         ) {
             Column(
                 Modifier
@@ -98,7 +98,7 @@ fun LookupSheet(text: String, context: String, service: LookupService, eInk: Boo
                 val err = error
                 val res = result
                 when {
-                    err != null -> Text(err, color = if (eInk) Color.Black else Color(0xFFA33A2A), fontSize = 15.sp)
+                    err != null -> Text(err, color = if (eInk) outer.onSurface else Color(0xFFA33A2A), fontSize = 15.sp)
                     res == null -> Row(verticalAlignment = Alignment.CenterVertically) {
                         // 墨水屏唔用轉圈動畫（會有殘影）
                         if (!eInk) {

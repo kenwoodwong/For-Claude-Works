@@ -18,6 +18,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import com.example.paperbook.data.ReadingMode
+import com.example.paperbook.ui.EyeCareBg
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -155,13 +157,54 @@ fun DrawScope.drawEInkPage(img: ImageBitmap?, rect: Rect?) {
     )
 }
 
-fun DrawScope.drawBookPage(index: Int, img: ImageBitmap?, rect: Rect?, eInk: Boolean = false) {
-    if (eInk) {
-        drawEInkPage(img, rect)
-        return
+/** 護眼：灰階，黑字變深灰（唔係純黑），之後相乘印落暖灰紙色。 */
+private val EyeCareFilter: ColorFilter = run {
+    val k = 0.80f
+    val off = 48f
+    ColorFilter.colorMatrix(
+        ColorMatrix(
+            floatArrayOf(
+                k * 0.299f, k * 0.587f, k * 0.114f, 0f, off,
+                k * 0.299f, k * 0.587f, k * 0.114f, 0f, off,
+                k * 0.299f, k * 0.587f, k * 0.114f, 0f, off,
+                0f, 0f, 0f, 1f, 0f,
+            )
+        )
+    )
+}
+
+fun DrawScope.drawEyeCarePage(img: ImageBitmap?, rect: Rect?) {
+    drawRect(EyeCareBg)
+    // 好淡嘅紙紋，令畫面似啞面紙多過似發光嘅屏幕
+    drawRect(paperBrush, alpha = 0.55f, blendMode = BlendMode.Multiply)
+    if (img == null || rect == null) return
+    drawImage(
+        image = img,
+        srcOffset = IntOffset.Zero,
+        srcSize = IntSize(img.width, img.height),
+        dstOffset = IntOffset(rect.left.roundToInt(), rect.top.roundToInt()),
+        dstSize = IntSize(rect.width.roundToInt(), rect.height.roundToInt()),
+        colorFilter = EyeCareFilter,
+        blendMode = BlendMode.Multiply,
+        filterQuality = FilterQuality.High,
+    )
+}
+
+/** 暖色（減藍光）同額外調暗，蓋喺成頁上面。 */
+fun DrawScope.drawComfortOverlay(warmth: Float, dim: Float) {
+    if (warmth > 0f) drawRect(Color(0xFFFF9A3C).copy(alpha = warmth * 0.32f), blendMode = BlendMode.Multiply)
+    if (dim > 0f) drawRect(Color.Black.copy(alpha = dim * 0.6f))
+}
+
+fun DrawScope.drawBookPage(index: Int, img: ImageBitmap?, rect: Rect?, mode: ReadingMode = ReadingMode.PAPER) {
+    when (mode) {
+        ReadingMode.EINK -> drawEInkPage(img, rect)
+        ReadingMode.EYE_CARE -> drawEyeCarePage(img, rect)
+        ReadingMode.PAPER -> {
+            drawPaper(index)
+            drawPageContent(img, rect)
+        }
     }
-    drawPaper(index)
-    drawPageContent(img, rect)
 }
 
 /** 將頁面（高/闊 = aspect）放入 area 入面，保持比例置中。 */
