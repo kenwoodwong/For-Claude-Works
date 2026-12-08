@@ -6,8 +6,10 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+import com.example.paperbook.app
 import com.example.paperbook.findActivity
 
 val WoodDark = Color(0xFF2B1A10)
@@ -46,9 +48,38 @@ val PaperScheme = lightColorScheme(
     outlineVariant = Color(0xFFD8C6A8),
 )
 
+/** E Ink：純黑白、高對比。 */
+val EInkScheme = lightColorScheme(
+    primary = Color.Black,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFDDDDDD),
+    onPrimaryContainer = Color.Black,
+    secondary = Color.Black,
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFDDDDDD),
+    onSecondaryContainer = Color.Black,
+    background = Color.White,
+    onBackground = Color.Black,
+    surface = Color.White,
+    onSurface = Color.Black,
+    surfaceVariant = Color(0xFFEEEEEE),
+    onSurfaceVariant = Color(0xFF222222),
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = Color.White,
+    surfaceContainer = Color.White,
+    surfaceContainerHigh = Color.White,
+    surfaceContainerHighest = Color(0xFFEEEEEE),
+    outline = Color.Black,
+    outlineVariant = Color(0xFF888888),
+)
+
+/** 而家係咪 E Ink 模式（會隨設定即時更新）。 */
+@Composable
+fun isEInk(): Boolean = LocalContext.current.app.prefs.eInk
+
 @Composable
 fun PaperBookTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = WoodScheme, content = content)
+    MaterialTheme(colorScheme = if (isEInk()) EInkScheme else WoodScheme, content = content)
 }
 
 /** light = true 時狀態列用深色圖示（配淺色紙張）。 */

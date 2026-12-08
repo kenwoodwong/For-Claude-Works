@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageShader
@@ -124,7 +125,41 @@ fun DrawScope.drawPageContent(img: ImageBitmap?, rect: Rect?, alpha: Float = 1f)
     )
 }
 
-fun DrawScope.drawBookPage(index: Int, img: ImageBitmap?, rect: Rect?) {
+/** E Ink：轉灰階再加強對比，淺灰底色會變白、字會更黑。 */
+private val EInkFilter: ColorFilter = run {
+    val c = 1.45f
+    val off = 128f * (1f - c) + 18f
+    ColorFilter.colorMatrix(
+        ColorMatrix(
+            floatArrayOf(
+                c * 0.299f, c * 0.587f, c * 0.114f, 0f, off,
+                c * 0.299f, c * 0.587f, c * 0.114f, 0f, off,
+                c * 0.299f, c * 0.587f, c * 0.114f, 0f, off,
+                0f, 0f, 0f, 1f, 0f,
+            )
+        )
+    )
+}
+
+fun DrawScope.drawEInkPage(img: ImageBitmap?, rect: Rect?) {
+    drawRect(Color.White)
+    if (img == null || rect == null) return
+    drawImage(
+        image = img,
+        srcOffset = IntOffset.Zero,
+        srcSize = IntSize(img.width, img.height),
+        dstOffset = IntOffset(rect.left.roundToInt(), rect.top.roundToInt()),
+        dstSize = IntSize(rect.width.roundToInt(), rect.height.roundToInt()),
+        colorFilter = EInkFilter,
+        filterQuality = FilterQuality.High,
+    )
+}
+
+fun DrawScope.drawBookPage(index: Int, img: ImageBitmap?, rect: Rect?, eInk: Boolean = false) {
+    if (eInk) {
+        drawEInkPage(img, rect)
+        return
+    }
     drawPaper(index)
     drawPageContent(img, rect)
 }

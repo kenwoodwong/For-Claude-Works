@@ -2,11 +2,14 @@ package com.example.paperbook.ui.reader
 
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -33,6 +36,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -70,6 +74,8 @@ import com.example.paperbook.pdf.PdfSession
 import com.example.paperbook.ui.Brass
 import com.example.paperbook.ui.Cream
 import com.example.paperbook.ui.SystemBarsLight
+import com.example.paperbook.ui.isEInk
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
@@ -94,6 +100,16 @@ fun ReaderScreen(bookId: String, onBack: () -> Unit) {
     }
     DisposableEffect(session) { onDispose { session.close() } }
     SystemBarsLight(true)
+    val eInk = isEInk()
+    var flash by remember { mutableStateOf(false) }
+    var turnsSinceRefresh by remember { mutableIntStateOf(0) }
+    // E Ink 全刷：閃一下黑色清走殘影
+    LaunchedEffect(flash) {
+        if (flash) {
+            delay(150)
+            flash = false
+        }
+    }
 
     val pageCount = session.pageCount
     var page by rememberSaveable(bookId) {
@@ -127,7 +143,7 @@ fun ReaderScreen(bookId: String, onBack: () -> Unit) {
         pageText = session.text(page)
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF2B1A10))) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(if (eInk) Color.White else Color(0xFF2B1A10))) {
         val w = constraints.maxWidth.toFloat()
         val h = constraints.maxHeight.toFloat()
         val area = with(density) {
@@ -188,7 +204,23 @@ fun ReaderScreen(bookId: String, onBack: () -> Unit) {
             }
         }
 
+        /** E Ink：即時換頁，每 8 頁全刷一次。 */
+        fun turnTo(target: Int) {
+            if (target !in 0 until pageCount) return
+            selection = null
+            page = target
+            turnsSinceRefresh += 1
+            if (turnsSinceRefresh >= 8) {
+                turnsSinceRefresh = 0
+                flash = true
+            }
+        }
+
         fun tapFlip(forward: Boolean) {
+            if (eInk) {
+                turnTo(if (forward) page + 1 else page - 1)
+                return
+            }
             if (forward && page >= pageCount - 1) return
             if (!forward && page <= 0) return
             selection = null
@@ -272,7 +304,7 @@ fun ReaderScreen(bookId: String, onBack: () -> Unit) {
         Canvas(
             Modifier
                 .fillMaxSize()
-                .pointerInput(w, h, pageCount) {
+                .pointerInput(w, h, pageCount, eInk) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         if (animating) return@awaitEachGesture
@@ -291,7 +323,18 @@ fun ReaderScreen(bookId: String, onBack: () -> Unit) {
                         } ?: 3
                         when (kind) {
                             1 -> onTap(down.position)
-                            2 -> if (beginDrag(down.position, last)) {
+                            2 -> if (eInk) {
+                                var end = last
+                                while (true) {
+                                    val ev = awaitPointerEvent()
+                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!ch.pressed) break
+                                    ch.consume()
+                                    end = ch.position
+                                }
+                                val dx = end.x - down.position.x
+                                if (abs(dx) > w * 0.08f) turnTo(if (dx < 0) page + 1 else page - 1)
+                            } else if (beginDrag(down.position, last)) {
                                 while (true) {
                                     val ev = awaitPointerEvent()
                                     val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
@@ -335,34 +378,50 @@ fun ReaderScreen(bookId: String, onBack: () -> Unit) {
             } else {
                 val img = pages[cur]
                 val r = rectFor(img)
-                drawBookPage(cur, img, r)
+                drawBookPage(cur, img, r, eInk)
                 val sel = selection
                 val t = pageText
                 if (sel != null && t != null && r != null) {
                     for (i in sel) {
                         val g = t.glyphs.getOrNull(i) ?: continue
-                        drawRect(
-                            Color(0x55F2B53A),
-                            topLeft = Offset(r.left + g.rect.left * r.width, r.top + g.rect.top * r.height),
-                            size = Size(g.rect.width() * r.width, g.rect.height() * r.height),
-                        )
+                        val topLeft = Offset(r.left + g.rect.left * r.width, r.top + g.rect.top * r.height)
+                        val sz = Size(g.rect.width() * r.width, g.rect.height() * r.height)
+                        if (eInk) {
+                            // 墨水屏睇唔到黃色：用淺灰底 + 粗黑底線
+                            drawRect(Color(0x33000000), topLeft = topLeft, size = sz)
+                            drawLine(
+                                Color.Black,
+                                Offset(topLeft.x, topLeft.y + sz.height),
+                                Offset(topLeft.x + sz.width, topLeft.y + sz.height),
+                                strokeWidth = 3f,
+                            )
+                        } else {
+                            drawRect(Color(0x55F2B53A), topLeft = topLeft, size = sz)
+                        }
                     }
                 }
             }
         }
 
+        if (flash) Box(Modifier.fillMaxSize().background(Color.Black))
+
         // 頁碼
         Text(
             "${page + 1} / $pageCount",
-            color = Color(0x99594431),
+            color = if (eInk) Color(0xAA000000) else Color(0x99594431),
             fontSize = 12.sp,
             fontFamily = FontFamily.Serif,
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 8.dp),
         )
 
         // 上下工具列（撳中間顯示）
-        AnimatedVisibility(showChrome, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter)) {
-            Surface(color = Color(0xEE2B1A10), contentColor = Cream, modifier = Modifier.fillMaxWidth()) {
+        val chromeEnter = if (eInk) EnterTransition.None else fadeIn()
+        val chromeExit = if (eInk) ExitTransition.None else fadeOut()
+        val chromeBg = if (eInk) Color.White else Color(0xEE2B1A10)
+        val chromeFg = if (eInk) Color.Black else Cream
+        val chromeBorder = if (eInk) BorderStroke(1.dp, Color.Black) else null
+        AnimatedVisibility(showChrome, enter = chromeEnter, exit = chromeExit, modifier = Modifier.align(Alignment.TopCenter)) {
+            Surface(color = chromeBg, contentColor = chromeFg, border = chromeBorder, modifier = Modifier.fillMaxWidth()) {
                 Row(
                     Modifier.statusBarsPadding().height(56.dp).padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -376,20 +435,23 @@ fun ReaderScreen(bookId: String, onBack: () -> Unit) {
                         fontSize = 17.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                        modifier = Modifier.weight(1f).padding(end = 4.dp),
                     )
+                    TextButton(onClick = { app.prefs.updateEInk(!eInk) }) {
+                        Text(if (eInk) "E Ink：開" else "E Ink：關", color = chromeFg)
+                    }
                 }
             }
         }
-        AnimatedVisibility(showChrome, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomCenter)) {
-            Surface(color = Color(0xEE2B1A10), contentColor = Cream, modifier = Modifier.fillMaxWidth()) {
+        AnimatedVisibility(showChrome, enter = chromeEnter, exit = chromeExit, modifier = Modifier.align(Alignment.BottomCenter)) {
+            Surface(color = chromeBg, contentColor = chromeFg, border = chromeBorder, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.navigationBarsPadding().padding(horizontal = 20.dp, vertical = 10.dp)) {
                     var slider by remember(page) { mutableFloatStateOf(page.toFloat()) }
                     Text(
                         "第 ${slider.roundToInt() + 1} / $pageCount 頁　·　長按文字可以翻譯同解釋",
                         fontSize = 13.sp,
                         fontFamily = FontFamily.Serif,
-                        color = Cream.copy(alpha = 0.8f),
+                        color = chromeFg.copy(alpha = 0.85f),
                     )
                     if (pageCount > 1) {
                         Slider(
@@ -397,7 +459,8 @@ fun ReaderScreen(bookId: String, onBack: () -> Unit) {
                             onValueChange = { slider = it },
                             onValueChangeFinished = { page = slider.roundToInt().coerceIn(0, pageCount - 1) },
                             valueRange = 0f..(pageCount - 1).toFloat(),
-                            colors = SliderDefaults.colors(thumbColor = Brass, activeTrackColor = Brass),
+                            colors = if (eInk) SliderDefaults.colors(thumbColor = Color.Black, activeTrackColor = Color.Black, inactiveTrackColor = Color(0xFFBBBBBB))
+                            else SliderDefaults.colors(thumbColor = Brass, activeTrackColor = Brass),
                         )
                     } else {
                         Spacer(Modifier.height(8.dp))
@@ -412,6 +475,7 @@ fun ReaderScreen(bookId: String, onBack: () -> Unit) {
             text = text,
             context = ctx,
             service = app.lookup,
+            eInk = eInk,
             onDismiss = {
                 lookup = null
                 selection = null

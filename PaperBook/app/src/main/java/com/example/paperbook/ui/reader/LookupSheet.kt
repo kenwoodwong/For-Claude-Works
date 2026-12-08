@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.paperbook.lookup.LookupService
+import com.example.paperbook.ui.EInkScheme
 import com.example.paperbook.ui.InkBrown
 import com.example.paperbook.ui.PaperColor
 import com.example.paperbook.ui.PaperScheme
@@ -45,8 +46,8 @@ import kotlinx.coroutines.CancellationException
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LookupSheet(text: String, context: String, service: LookupService, onDismiss: () -> Unit) {
-    MaterialTheme(colorScheme = PaperScheme) {
+fun LookupSheet(text: String, context: String, service: LookupService, eInk: Boolean, onDismiss: () -> Unit) {
+    MaterialTheme(colorScheme = if (eInk) EInkScheme else PaperScheme) {
         var mode by remember { mutableIntStateOf(0) } // 0 = 翻譯, 1 = 解釋
         var result by remember { mutableStateOf<String?>(null) }
         var error by remember { mutableStateOf<String?>(null) }
@@ -67,8 +68,8 @@ fun LookupSheet(text: String, context: String, service: LookupService, onDismiss
         ModalBottomSheet(
             onDismissRequest = onDismiss,
             sheetState = rememberModalBottomSheetState(),
-            containerColor = PaperColor,
-            contentColor = InkBrown,
+            containerColor = if (eInk) Color.White else PaperColor,
+            contentColor = if (eInk) Color.Black else InkBrown,
         ) {
             Column(
                 Modifier
@@ -97,14 +98,22 @@ fun LookupSheet(text: String, context: String, service: LookupService, onDismiss
                 val err = error
                 val res = result
                 when {
-                    err != null -> Text(err, color = Color(0xFFA33A2A), fontSize = 15.sp)
+                    err != null -> Text(err, color = if (eInk) Color.Black else Color(0xFFA33A2A), fontSize = 15.sp)
                     res == null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(10.dp))
+                        // 墨水屏唔用轉圈動畫（會有殘影）
+                        if (!eInk) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
+                        }
                         Text(if (mode == 0) "翻譯緊…" else "諗緊點解釋…", fontSize = 15.sp)
                     }
                     else -> SelectionContainer {
-                        Text(res, fontSize = 17.sp, lineHeight = 27.sp, fontFamily = FontFamily.Serif)
+                        Text(
+                            res,
+                            fontSize = if (eInk) 18.sp else 17.sp,
+                            lineHeight = if (eInk) 29.sp else 27.sp,
+                            fontFamily = FontFamily.Serif,
+                        )
                     }
                 }
             }

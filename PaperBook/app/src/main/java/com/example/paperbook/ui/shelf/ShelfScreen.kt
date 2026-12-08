@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -51,6 +53,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -69,6 +73,7 @@ import com.example.paperbook.ui.Brass
 import com.example.paperbook.ui.Cream
 import com.example.paperbook.ui.SettingsDialog
 import com.example.paperbook.ui.SystemBarsLight
+import com.example.paperbook.ui.isEInk
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -87,8 +92,10 @@ fun ShelfScreen(onOpen: (String) -> Unit) {
     var importing by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var toDelete by remember { mutableStateOf<Book?>(null) }
+    val eInk = isEInk()
+    val fg = if (eInk) Color.Black else Cream
 
-    SystemBarsLight(false)
+    SystemBarsLight(eInk)
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
@@ -104,7 +111,7 @@ fun ShelfScreen(onOpen: (String) -> Unit) {
         }
     }
 
-    Box(Modifier.fillMaxSize().drawBehind { drawCabinet() }) {
+    Box(Modifier.fillMaxSize().drawBehind { if (eInk) drawRect(Color.White) else drawCabinet() }) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, top = 16.dp, bottom = 8.dp),
@@ -113,20 +120,20 @@ fun ShelfScreen(onOpen: (String) -> Unit) {
                 Column(Modifier.weight(1f)) {
                     Text(
                         "我的書櫃",
-                        color = Cream,
+                        color = fg,
                         fontSize = 28.sp,
                         fontFamily = FontFamily.Serif,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
                         "${books.size} 本書",
-                        color = Cream.copy(alpha = 0.6f),
+                        color = fg.copy(alpha = 0.65f),
                         fontSize = 13.sp,
                         fontFamily = FontFamily.Serif,
                     )
                 }
                 IconButton(onClick = { showSettings = true }) {
-                    Icon(Icons.Filled.Settings, contentDescription = "設定", tint = Cream.copy(alpha = 0.8f))
+                    Icon(Icons.Filled.Settings, contentDescription = "設定", tint = fg.copy(alpha = 0.85f))
                 }
             }
 
@@ -138,13 +145,14 @@ fun ShelfScreen(onOpen: (String) -> Unit) {
                             books = rows.getOrNull(r) ?: emptyList(),
                             onOpen = onOpen,
                             onLongPress = { toDelete = it },
+                            eInk = eInk,
                         )
                     }
                 }
                 if (books.isEmpty()) {
                     Text(
                         "書櫃仲係空嘅\n撳右下角「加書」揀一個 PDF",
-                        color = Cream.copy(alpha = 0.75f),
+                        color = fg.copy(alpha = 0.75f),
                         fontFamily = FontFamily.Serif,
                         textAlign = TextAlign.Center,
                         fontSize = 16.sp,
@@ -159,8 +167,10 @@ fun ShelfScreen(onOpen: (String) -> Unit) {
             onClick = { picker.launch(arrayOf("application/pdf")) },
             icon = { Icon(Icons.Filled.Add, contentDescription = null) },
             text = { Text("加書", fontFamily = FontFamily.Serif) },
-            containerColor = Brass,
-            contentColor = Color(0xFF3A2410),
+            containerColor = if (eInk) Color.Black else Brass,
+            contentColor = if (eInk) Color.White else Color(0xFF3A2410),
+            elevation = if (eInk) FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp)
+            else FloatingActionButtonDefaults.elevation(),
             modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(20.dp),
         )
 
@@ -178,7 +188,7 @@ fun ShelfScreen(onOpen: (String) -> Unit) {
         }
     }
 
-    if (showSettings) SettingsDialog(context.app.lookup) { showSettings = false }
+    if (showSettings) SettingsDialog(context.app.lookup, context.app.prefs) { showSettings = false }
 
     toDelete?.let { b ->
         AlertDialog(
@@ -197,7 +207,7 @@ fun ShelfScreen(onOpen: (String) -> Unit) {
 }
 
 @Composable
-private fun ShelfRow(books: List<Book>, onOpen: (String) -> Unit, onLongPress: (Book) -> Unit) {
+private fun ShelfRow(books: List<Book>, onOpen: (String) -> Unit, onLongPress: (Book) -> Unit, eInk: Boolean) {
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().height(196.dp).padding(horizontal = 26.dp),
@@ -207,10 +217,14 @@ private fun ShelfRow(books: List<Book>, onOpen: (String) -> Unit, onLongPress: (
             for (i in 0 until COLUMNS) {
                 val b = books.getOrNull(i)
                 Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.BottomCenter) {
-                    if (b != null) BookCover(b, onClick = { onOpen(b.id) }, onLongClick = { onLongPress(b) })
+                    if (b != null) BookCover(b, eInk, onClick = { onOpen(b.id) }, onLongClick = { onLongPress(b) })
                 }
             }
         }
+        if (eInk) {
+            Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(3.dp).background(Color.Black))
+            Spacer(Modifier.height(10.dp))
+        } else {
         // 木層板
         Box(
             Modifier
@@ -232,12 +246,13 @@ private fun ShelfRow(books: List<Book>, onOpen: (String) -> Unit, onLongPress: (
                 .height(16.dp)
                 .background(Brush.verticalGradient(listOf(Color(0x99000000), Color.Transparent)))
         )
+        }
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun BookCover(book: Book, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun BookCover(book: Book, eInk: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     val library = LocalContext.current.app.library
     val cover by produceState<ImageBitmap?>(null, book.id) {
         value = withContext(Dispatchers.IO) {
@@ -249,18 +264,24 @@ private fun BookCover(book: Book, onClick: () -> Unit, onLongClick: () -> Unit) 
         Modifier
             .padding(top = 14.dp)
             .aspectRatio(0.68f)
-            .shadow(10.dp, shape)
+            .then(if (eInk) Modifier.border(1.5.dp, Color.Black, shape) else Modifier.shadow(10.dp, shape))
             .clip(shape)
-            .background(Color(0xFF7A4A2A))
+            .background(if (eInk) Color.White else Color(0xFF7A4A2A))
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         val img = cover
         if (img != null) {
-            Image(img, contentDescription = book.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            Image(
+                img,
+                contentDescription = book.title,
+                contentScale = ContentScale.Crop,
+                colorFilter = if (eInk) GrayFilter else null,
+                modifier = Modifier.fillMaxSize(),
+            )
         } else {
             Text(
                 book.title,
-                color = Cream,
+                color = if (eInk) Color.Black else Cream,
                 fontFamily = FontFamily.Serif,
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center,
@@ -270,7 +291,7 @@ private fun BookCover(book: Book, onClick: () -> Unit, onLongClick: () -> Unit) 
             )
         }
         // 書脊光影
-        Box(
+        if (!eInk) Box(
             Modifier.fillMaxSize().background(
                 Brush.horizontalGradient(
                     0f to Color(0x66000000),
@@ -288,12 +309,14 @@ private fun BookCover(book: Book, onClick: () -> Unit, onLongClick: () -> Unit) 
                 Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth((book.lastPage + 1f) / book.pageCount)
-                    .height(3.dp)
-                    .background(Brass)
+                    .height(if (eInk) 4.dp else 3.dp)
+                    .background(if (eInk) Color.Black else Brass)
             )
         }
     }
 }
+
+private val GrayFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
 
 /** 書櫃背板：深色木 + 木紋 + 兩邊櫃身。 */
 private fun DrawScope.drawCabinet() {
