@@ -59,7 +59,7 @@
     const f = e.target.files && e.target.files[0]; e.target.value = ''; if (!f) return;
     blip(660, .08); $('title').hidden = true; ARM.photo(f, { scene, onReady: start, onCancel: toTitle });
   });
-  $('arCamBtn').onclick = () => { blip(660, .08); $('title').hidden = true; arFlow = true; syncModelBtn(); ARM.camera({ scene, onReady: start, onCancel: toTitle }); };
+  $('arCamBtn').onclick = () => { ARM.askMotion(); blip(660, .08); $('title').hidden = true; arFlow = true; syncModelBtn(); ARM.camera({ scene, onReady: start, onCancel: toTitle }); };
 
   // rules sheet, built from the config so it always matches the engine
   function renderRules() {

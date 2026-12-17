@@ -52,6 +52,10 @@ AR (the whole duel on your table)
   HP and the round stay as they are. If a move is playing, the change waits for it to finish.
 - Facing: a 3D model always squares up to the other creature. The flat built-in creatures turn most of the way, so
   they never go edge-on to the camera. "Turn 90°" (next to Change model) fixes a .glb whose file faces the wrong way.
+- Level table: on the AR tap the page asks for the phone's motion sensor (iPhone shows "Motion & Orientation Access").
+  With it, the tilt of the table comes from gravity and the card only gives its position and turn, so the far side of the
+  mat and the HP panel stop wobbling (about 15x less in tests). The card also has to lie flat before it locks.
+  Without the sensor it falls back to the camera alone.
 - Script tags carry ?v= so phones fetch new code after an update.
 - Steadiness: between full feature matches the page follows the card's own texture frame to frame (optical flow),
   re-matches every 8 frames to stop drift, and smooths the corners with a One Euro filter (steady when still, quick when moving).

@@ -9,6 +9,32 @@
   var AR = root.CardAR;
   var cam = null; // { video, stream, tracker, running, ... }
 
+  // ----- the phone's tilt: the table is level, so gravity tells us how the card lies better than its four corners -----
+  var grav = null, gravT = 0, gravTest = null, motionOn = false;
+  function onOri(e) {
+    if (e.beta == null || e.gamma == null) return;
+    var b = e.beta * Math.PI / 180, g = e.gamma * Math.PI / 180;
+    var dx = Math.sin(g) * Math.cos(b), dy = -Math.sin(b), dz = -Math.cos(g) * Math.cos(b); // "down" in phone coords (x right, y up, z out of the screen)
+    var a = ((screen.orientation && screen.orientation.angle) || +root.orientation || 0) * Math.PI / 180;
+    var sx = dx * Math.cos(a) - dy * Math.sin(a), sy = dx * Math.sin(a) + dy * Math.cos(a);
+    var v = [sx, -sy, -dz]; // back camera: x right, y down, z forward
+    if (grav && performance.now() - gravT < 300) v = [grav[0] + (v[0] - grav[0]) * 0.6, grav[1] + (v[1] - grav[1]) * 0.6, grav[2] + (v[2] - grav[2]) * 0.6];
+    var l = Math.hypot(v[0], v[1], v[2]) || 1; grav = [v[0] / l, v[1] / l, v[2] / l]; gravT = performance.now();
+  }
+  function gravNow() { return gravTest || (grav && performance.now() - gravT < 1000 ? grav : null); }
+  // call from a tap (iPhone asks once for "motion and orientation"); without it the page uses the camera alone
+  function askMotion() {
+    if (motionOn || !root.DeviceOrientationEvent) return;
+    var on = function () { motionOn = true; root.addEventListener('deviceorientation', onOri); };
+    if (typeof DeviceOrientationEvent.requestPermission === 'function') {
+      try { DeviceOrientationEvent.requestPermission().then(function (r) { if (r === 'granted') on(); }, function () {}); } catch (e) { /* not allowed here */ }
+    } else on();
+  }
+  function arPose(corners, aspect) {
+    var p = AR.poseFromCorners(corners, 1, aspect, cam.K), g = gravNow();
+    return p && g ? AR.levelPose(p, corners, 1, aspect, g, 1) : p;
+  }
+
   // ----- one overlay for every AR step -----
   function panel(text, buttons, opts) {
     opts = opts || {};
@@ -123,6 +149,10 @@
         var m = cv.matFromImageData(x.getImageData(0, 0, pw, ph));
         try { q = AR.findCardQuad(cv, m); } catch (e) { q = null; } finally { m.delete(); }
         if (q && !cardLike(q, pw, ph)) q = null;
+        if (q && gravNow()) { // still in a hand, or propped up: wait until it lies flat
+          var pq = AR.poseFromCorners(q, 1, CARD_ASPECT, AR.guessK(pw, ph)), gg = gravNow();
+          if (pq && pq.R[2] * gg[0] + pq.R[5] * gg[1] + pq.R[8] * gg[2] < 0.82) { q = null; hits = []; $('arTxt').textContent = 'Lay the card flat on the table first.'; }
+        }
       }
       if (q) { hits = hits.length && close(hits[hits.length - 1], q) ? hits.concat([q]) : [q]; $('arTxt').textContent = 'Card found, hold still…'; }
       else hits = [];
@@ -145,7 +175,7 @@
     if (!r.ok) { $('arTxt').textContent = 'That card is too plain to follow. Try one with more printing, or brighter light.'; setTimeout(function () { if (cam) autoScan(cv, o, back); }, 1200); return; }
     cam.aspect = CARD_ASPECT; cam.K = AR.guessK(vw, vh);
     closePanel(); o.scene.setGhost(false); startTracking(cv, o.scene, corners, cam.ghost);
-    if (!cam.ghost) o.scene.setARPose(AR.poseFromCorners(corners, 1, CARD_ASPECT, cam.K));
+    if (!cam.ghost) o.scene.setARPose(arPose(corners, CARD_ASPECT));
     o.onReady();
   }
 
@@ -271,7 +301,7 @@
             out = smoothC.map(function (p, i) { return [glide.from[i][0] + (p[0] - glide.from[i][0]) * e, glide.from[i][1] + (p[1] - glide.from[i][1]) * e]; });
             if (u >= 1) glide = null;
           }
-          var pose = AR.poseFromCorners(out, 1, cam.aspect, cam.K);
+          var pose = arPose(out, cam.aspect);
           if (pose) scene.setARPose(pose);
         } else if (++misses > 4) { scene.setARPose(null); prev = null; smoothC = null; if (fl.pts) { fl.pts.delete(); fl.pts = null; } fl.n = 0; }
         var md = document.body.dataset.mode; $('arLost').hidden = scene.arVisible || (md !== 'attack' && md !== 'defend' && md !== 'viewer' && md !== 'intro' && md !== 'result');
@@ -361,5 +391,5 @@
     cam = null; $('arLost').hidden = true;
   }
 
-  root.CardARMode = { camera: camera, photo: photo, stop: stop, loadCV: loadCV, get live() { return !!(cam && cam.running); } };
+  root.CardARMode = { camera: camera, photo: photo, stop: stop, loadCV: loadCV, askMotion: askMotion, setTestGravity: function (g) { gravTest = g; }, get leveled() { return !!gravNow(); }, get live() { return !!(cam && cam.running); } };
 })(this);

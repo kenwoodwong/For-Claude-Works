@@ -48,6 +48,46 @@
     var r1 = nrm([c[0] + e[0], c[1] + e[1], c[2] + e[2]]), r2 = nrm([c[0] - e[0], c[1] - e[1], c[2] - e[2]]), r3 = cross(r1, r2);
     return { R: [r1[0], r2[0], r3[0], r1[1], r2[1], r3[1], r1[2], r2[2], r3[2]], t: [b3[0] * lam, b3[1] * lam, b3[2] * lam], K: K };
   }
+  // The table is level, so the phone's gravity sensor knows the card's tilt better than four corners do.
+  // g: unit "down" vector in camera coords (x right, y down, z forward). w: how much to trust it (0..1).
+  // Keeps the card's turn on the table from the image, swaps in the sensor's tilt, then refits the position to the corners.
+  function levelPose(pose, corners, cardW, cardH, g, w) {
+    if (!pose || !g) return pose;
+    var R = pose.R, K = pose.K, r1 = [R[0], R[3], R[6]], r3v = [R[2], R[5], R[8]];
+    if (r3v[0] * g[0] + r3v[1] * g[1] + r3v[2] * g[2] < 0.5) return pose; // image and sensor disagree by > 60 deg: leave it
+    var r3 = nrm([r3v[0] + (g[0] - r3v[0]) * w, r3v[1] + (g[1] - r3v[1]) * w, r3v[2] + (g[2] - r3v[2]) * w]);
+    var d = r1[0] * r3[0] + r1[1] * r3[1] + r1[2] * r3[2];
+    r1 = nrm([r1[0] - d * r3[0], r1[1] - d * r3[1], r1[2] - d * r3[2]]);
+    var r1p = cross(r3, r1), hw = cardW / 2, hh = cardH / 2, X = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]];
+    // for a turn th of the card on the table: rotation, best position, and how far the corners land from the image (px^2)
+    function fit(th) {
+      var c = Math.cos(th), sn = Math.sin(th), a = [r1[0] * c + r1p[0] * sn, r1[1] * c + r1p[1] * sn, r1[2] * c + r1p[2] * sn], b2 = cross(r3, a);
+      var Rn = [a[0], b2[0], r3[0], a[1], b2[1], r3[1], a[2], b2[2], r3[2]], A = [0, 0, 0, 0, 0, 0, 0, 0, 0], B = [0, 0, 0], P = [];
+      function add(row, rhs) { for (var i = 0; i < 3; i++) { B[i] += row[i] * rhs; for (var j = 0; j < 3; j++) A[i * 3 + j] += row[i] * row[j]; } }
+      for (var k = 0; k < 4; k++) {
+        var px = Rn[0] * X[k][0] + Rn[1] * X[k][1], py = Rn[3] * X[k][0] + Rn[4] * X[k][1], pz = Rn[6] * X[k][0] + Rn[7] * X[k][1];
+        var xn = (corners[k][0] - K.cx) / K.fx, yn = (corners[k][1] - K.cy) / K.fy; P.push([px, py, pz]);
+        add([1, 0, -xn], xn * pz - px); add([0, 1, -yn], yn * pz - py);
+      }
+      var t = solve3(A, B); if (!t || !(t[2] > 0)) return null;
+      var e = 0; for (k = 0; k < 4; k++) { var z = P[k][2] + t[2]; if (!(z > 0)) return null; e += Math.pow(K.fx * (P[k][0] + t[0]) / z + K.cx - corners[k][0], 2) + Math.pow(K.fy * (P[k][1] + t[1]) / z + K.cy - corners[k][1], 2); }
+      return { R: Rn, t: t, e: e };
+    }
+    var best = fit(0), step = 0.04; if (!best) return pose; var th = 0;
+    for (var it = 0; it < 14; it++) { // golden-ish line search on the turn
+      var l = fit(th - step), r = fit(th + step);
+      if (l && l.e < best.e) { best = l; th -= step; } else if (r && r.e < best.e) { best = r; th += step; } else step *= 0.5;
+    }
+    return { R: best.R, t: best.t, K: K, leveled: true };
+  }
+  function solve3(A, b) {
+    var a = A, det = a[0] * (a[4] * a[8] - a[5] * a[7]) - a[1] * (a[3] * a[8] - a[5] * a[6]) + a[2] * (a[3] * a[7] - a[4] * a[6]);
+    if (Math.abs(det) < 1e-12) return null;
+    var inv = [a[4] * a[8] - a[5] * a[7], a[2] * a[7] - a[1] * a[8], a[1] * a[5] - a[2] * a[4],
+               a[5] * a[6] - a[3] * a[8], a[0] * a[8] - a[2] * a[6], a[2] * a[3] - a[0] * a[5],
+               a[3] * a[7] - a[4] * a[6], a[1] * a[6] - a[0] * a[7], a[0] * a[4] - a[1] * a[3]];
+    return [0, 1, 2].map(function (i) { return (inv[i * 3] * b[0] + inv[i * 3 + 1] * b[1] + inv[i * 3 + 2] * b[2]) / det; });
+  }
   // card-frame point -> [u, v, depth]
   function projectCard(pose, X, Y, Z) {
     var R = pose.R, t = pose.t, K = pose.K;
@@ -227,7 +267,7 @@
     return { x: mx, y: my, nx: -Math.sin(th), ny: Math.cos(th) };
   }
 
-  var api = { createTracker: createTracker, findCardQuad: findCardQuad, poseFromCorners: poseFromCorners, projectCard: projectCard,
+  var api = { createTracker: createTracker, findCardQuad: findCardQuad, poseFromCorners: poseFromCorners, levelPose: levelPose, projectCard: projectCard,
     guessK: guessK, orderCorners: orderCorners, quadOk: quadOk, homography4: homography4, applyH: applyH };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.CardAR = api;
