@@ -128,7 +128,7 @@
     banner(`${PLAYER[atk]} attacks`, `ROUND ${s.round} · ATTACK`); blip(520, .15, 'sawtooth', .05);
     $('atkH').textContent = `${PLAYER[atk]}: pick an attack`;
     $('atkSub').textContent = `${PLAYER[def]}, look away. Your pick stays hidden.`;
-    sheets('attack'); lock(false); st.busy = false;
+    sheets('attack'); lock(false); st.busy = false; applySwap(); syncModelBtn();
   }
   function onAttack(k) {
     if (st.busy || st.battle.state.phase !== 'attack') return; st.busy = true; blip(700, .06);
@@ -163,7 +163,7 @@
     const t = $('timer'); t.classList.remove('run'); void t.offsetWidth;
     clearTimeout(st.timer);
     if (secs) { t.querySelector('i').style.animationDuration = secs + 's'; t.classList.add('run'); st.timer = setTimeout(() => onDefend(null), secs * 1000); }
-    sheets('defend'); lock(false); st.busy = false;
+    sheets('defend'); lock(false); st.busy = false; applySwap();
   }
   function onDefend(k) {
     if (st.busy || st.battle.state.phase !== 'defend') return; st.busy = true; clearTimeout(st.timer); $('timer').classList.remove('run');
@@ -184,7 +184,7 @@
     await sleep(350); next();
   }
   function finish() {
-    const s = st.battle.state; sheets(null); document.body.dataset.mode = 'result'; scene.setMode('result');
+    const s = st.battle.state; sheets(null); document.body.dataset.mode = 'result'; scene.setMode('result'); st.busy = false; applySwap(); syncModelBtn();
     $('resTitle').textContent = s.winner === 'draw' || !s.winner ? 'Draw' : `${PLAYER[s.winner]} wins!`;
     $('resWhy').textContent = (s.endReason === 'ko' ? 'KO! ' : `After ${CFG.rounds} rounds, `) + `HP ${s.hp.p1} vs ${s.hp.p2}`;
     const word = { dodged: 'dodged', countered: 'countered', guarded: 'blocked', guardBroken: 'guard broken', counterFailed: 'counter failed', hit: 'hit' };
@@ -201,7 +201,7 @@
   $('againBtn').onclick = () => start();
   function toTitle() {
     ARM.stop(); scene.setAR(null); syncPicks(); $('lab').hidden = true; lab.ar = false;
-    $('result').hidden = true; $('hud').hidden = true; $('uiBtn').hidden = true; document.body.dataset.mode = 'title'; scene.setMode('title'); scene.reset(); $('title').hidden = false;
+    $('result').hidden = true; $('hud').hidden = true; $('uiBtn').hidden = true; $('duelModelBtn').hidden = true; toast(''); document.body.dataset.mode = 'title'; scene.setMode('title'); scene.reset(); $('title').hidden = false;
   }
   $('swapBtn').onclick = toTitle;
 
@@ -217,22 +217,26 @@
   };
   const note = (t) => { $('modelNote').textContent = t || ''; $('modelNote').hidden = !t; };
   const nice = (file) => /newt/i.test(file) ? 'Moss Newt' : (file.replace(/\.glb$/i, '').replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()).slice(0, 14) || '3D model');
-  async function useModel(buf, file) {
+  async function useModel(buf, file, quiet) {
     model.busy = true; note('Loading the 3D model (the 3D library is about 1 MB the first time)…');
     try {
       const rig = await CM.load(buf.slice(0), { points: 2600, facing: model.facing });
       const def = window.creatureFromModel(rig, nice(file));
       model.buf = buf; model.name = file; model.rig = rig;
       if (model.idx < 0) { model.idx = C.length; C.push(def); } else C[model.idx] = def;
-      renderPicks(); syncPicks();
+      renderPicks(); if (!quiet) syncPicks();
       const r = rig.report;
       note(`${def.name} loaded: ${r.triangles.toLocaleString('en')} triangles, ${r.bones} bones. Moves from the file: ${r.fromFile.join(', ') || 'none'}. Its card is the last one in each row.`);
       return true;
     } catch (e) { note(e && e.message ? e.message : 'The model could not be loaded.'); return false; }
     finally { model.busy = false; }
   }
+  $('glbFile2').addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f && !model.busy) swapInDuel(f);
+  });
   $('glbFile').addEventListener('change', async (e) => {
     const f = e.target.files && e.target.files[0]; e.target.value = ''; if (!f || model.busy) return;
+    if (inDuel()) return swapInDuel(f);
     if (!/\.glb$/i.test(f.name)) { note('Pick a .glb file (binary glTF).'); return; }
     const buf = await f.arrayBuffer();
     if (await useModel(buf, f.name)) {
@@ -241,6 +245,31 @@
       if (lab.ar && scene.arPose) openViewer(); else openLab();
     }
   });
+
+  // ----- mid-duel: load another .glb and the creature on the card changes, the duel carries on -----
+  const inDuel = () => !!st.battle && !$('hud').hidden;
+  const toast = (t, ms) => { const el = $('toast'); el.textContent = t; el.hidden = !t; clearTimeout(toast.t); if (t && ms) toast.t = setTimeout(() => { el.hidden = true; }, ms); };
+  let pendingSwap = null;
+  async function swapInDuel(f) {
+    if (!/\.glb$/i.test(f.name)) { toast('Pick a .glb file (binary glTF).', 2500); return; }
+    toast('Loading ' + f.name + '…');
+    const buf = await f.arrayBuffer();
+    if (!(await useModel(buf, f.name, true))) { toast($('modelNote').textContent || 'The model could not be loaded.', 4000); return; }
+    store.put('model', { buf, name: f.name });
+    const side = st.pick.p2 === model.idx ? 'p2' : 'p1';
+    st.pick[side] = model.idx; if (st.pick[side === 'p1' ? 'p2' : 'p1'] === model.idx) st.pick[side === 'p1' ? 'p2' : 'p1'] = side === 'p1' ? 1 : 0;
+    pendingSwap = side;
+    toast(C[model.idx].name + ' is in. ' + PLAYER[side] + "'s creature changes now; HP and round stay the same.", 3500);
+    applySwap();
+  }
+  function applySwap() { // never in the middle of an attack: the moves hold on to the creature that started them
+    if (!pendingSwap || st.busy || document.body.dataset.mode === 'intro') return;
+    const side = pendingSwap; pendingSwap = null;
+    scene.swapCreature(side, C[st.pick[side]]);
+    $('meName').textContent = 'P1 · ' + C[st.pick.p1].name; $('cpuName').textContent = C[st.pick.p2].name + ' · P2';
+    hud();
+  }
+  const syncModelBtn = () => { $('duelModelBtn').hidden = !inDuel(); };
 
   const LAB = [['idle', 'Idle'], ['walk', 'Walk'], ['pounce', 'Pounce'], ['snap', 'Snap'], ['feint', 'Feint'], ['guard', 'Guard'], ['dodge', 'Dodge'], ['counter', 'Counter'], ['hit', 'Hit'], ['ko', 'KO'], ['win', 'Win']];
   const lab = { side: 'p1', busy: false, ar: false };

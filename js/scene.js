@@ -398,6 +398,7 @@
       var hideWorld = ar && (!ar.pose || ar.vis <= 0);
       if (pop.want && ar && ar.vis > 0.5 && !pop.t0) pop.t0 = now; // the card has been found: start the entrance
       if (pop.t0) runPop(now - pop.t0);
+      ['p1', 'p2'].forEach(function (sd) { var m = mons[sd]; if (m && m.swapT) swapPop(m, now - m.swapT); });
       ctx.globalAlpha = ar ? ar.vis : 1;
       if (FIELD && !hideWorld) drawMat(pop.mat);
       var order = ['p2', 'p1'];
@@ -447,6 +448,23 @@
         if (u > 0 && u < 0.08 && !m.popped) { m.popped = true; burst(m, m.def.glow || '#c8ff9e', 26, 5); shake = Math.max(shake, 5); }
       });
       if (t > 2.4) { pop.t0 = 0; pop.mat = 1; P.forEach(function (m) { if (m) { m.grow = 1; m.beam = 0; } }); var w = pop.want; pop.want = null; w(); }
+    }
+    // one creature changed mid-duel: the old one is already gone, the new one rises out of its card
+    function swapPop(m, t) {
+      var u = t / 0.65;
+      m.beam = u < 0 ? 0 : Math.max(0, 1 - u * 0.8);
+      m.grow = u <= 0 ? 0 : u >= 1 ? 1 : Math.max(0, back(u));
+      if (!m.popped) { m.popped = true; burst(m, m.def.glow || '#c8ff9e', 22, 4); }
+      if (u >= 1.3) { m.swapT = 0; m.grow = 1; m.beam = 0; }
+    }
+    function swapCreature(side, def) {
+      var old = mons[side]; if (!old || !def) return;
+      var m = makeMon(side, def);
+      ['ready', 'charge'].forEach(function (k) { if (old[k]) m[k] = old[k]; });
+      if (old.hp !== undefined) m.hp = old.hp;
+      m.grow = 0; m.beam = 0; m.popped = false; m.swapT = now + 0.05;
+      if (reduced) { m.swapT = 0; m.grow = 1; }
+      mons[side] = m;
     }
     // AR only: hide everything until the card is found, then play the entrance. Resolves when it is done.
     function popIn() {
@@ -583,7 +601,7 @@
       get arVisible() { return !!(ar && ar.pose && !ar.lost); },
       get arPose() { return ar ? ar.pose : null; },
       exchange: exchange,
-      ko: ko, win: win, demo: demo, reset: reset, popIn: popIn,
+      ko: ko, win: win, demo: demo, reset: reset, popIn: popIn, swapCreature: swapCreature,
       setInfo: function (t) { info = t || ''; },
       get field() { return FIELD; },
       get inAR() { return !!ar; },

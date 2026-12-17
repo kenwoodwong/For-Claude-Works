@@ -182,33 +182,106 @@
       try { cv.cvtColor(m4, g, cv.COLOR_RGBA2GRAY); r = cam.tracker.track(g); } catch (e) { r = null; } finally { m4.delete(); g.delete(); }
       return r ? r.corners.map(function (p) { return [x0 + p[0] / sc, y0 + p[1] / sc]; }) : null;
     }
-    function fullTrack() {
-      px.drawImage(v, 0, 0, pw, ph);
-      rgba.data.set(px.getImageData(0, 0, pw, ph).data);
-      cv.cvtColor(rgba, gray, cv.COLOR_RGBA2GRAY);
+    function fullTrack() { // uses the frame step() already read into gray
       var r = null; try { r = cam.tracker.track(gray); } catch (e) { r = null; }
       return r ? r.corners.map(function (p) { return [p[0] / k, p[1] / k]; }) : null;
+    }
+    // Between feature matches, follow the card's own texture from frame to frame (optical flow). That is what
+    // keeps it steady: matching from scratch every frame wobbles by a few pixels, following points does not.
+    // A full match still runs every few frames to stop slow drift, and whenever the flow loses the card.
+    var fl = { prevG: null, pts: null, n: 0, since: 0, miss: 0 }, lk = { win: new cv.Size(21, 21), crit: new cv.TermCriteria(cv.TermCriteria_EPS | cv.TermCriteria_COUNT, 20, 0.03) };
+    var filt = oneEuro(1.2, 0.015, 1.0), smoothC = null;
+    cam.mats.push({ delete: function () { if (fl.prevG) fl.prevG.delete(); if (fl.pts) fl.pts.delete(); } });
+    function seed(g, q) { // corners to follow, inside the card only
+      if (fl.pts) { fl.pts.delete(); fl.pts = null; }
+      var mask = cv.Mat.zeros(g.rows, g.cols, cv.CV_8UC1), poly = cv.matFromArray(4, 1, cv.CV_32SC2, [].concat.apply([], q.map(function (p) { return [Math.round(p[0] * k), Math.round(p[1] * k)]; })));
+      var pv = new cv.MatVector(); pv.push_back(poly); cv.fillPoly(mask, pv, new cv.Scalar(255));
+      var out = new cv.Mat(); cv.goodFeaturesToTrack(g, out, 150, 0.01, 6, mask, 5);
+      mask.delete(); poly.delete(); pv.delete();
+      if (out.rows >= 12) { fl.pts = out; fl.n = out.rows; } else { out.delete(); fl.n = 0; }
+    }
+    function flow(g, q) { // previous corners -> corners now, or null if the card's points were lost
+      if (!fl.prevG || !fl.pts || fl.n < 12) return null;
+      var nxt = new cv.Mat(), st1 = new cv.Mat(), er1 = new cv.Mat(), back = new cv.Mat(), st2 = new cv.Mat(), er2 = new cv.Mat(), res = null;
+      try {
+        cv.calcOpticalFlowPyrLK(fl.prevG, g, fl.pts, nxt, st1, er1, lk.win, 3, lk.crit);
+        cv.calcOpticalFlowPyrLK(g, fl.prevG, nxt, back, st2, er2, lk.win, 3, lk.crit); // forward-backward check
+        var a = [], b = [], P = fl.pts.data32F, N = nxt.data32F, B = back.data32F;
+        for (var i = 0; i < fl.n; i++) {
+          if (!st1.data[i] || !st2.data[i]) continue;
+          if (Math.hypot(B[i * 2] - P[i * 2], B[i * 2 + 1] - P[i * 2 + 1]) > 1.0) continue;
+          a.push(P[i * 2], P[i * 2 + 1]); b.push(N[i * 2], N[i * 2 + 1]);
+        }
+        var good = a.length / 2;
+        if (good >= 12) {
+          var am = cv.matFromArray(good, 1, cv.CV_32FC2, a), bm = cv.matFromArray(good, 1, cv.CV_32FC2, b), mk = new cv.Mat();
+          var Hm = cv.findHomography(am, bm, cv.RANSAC, 2.5, mk), inl = 0, keep = [];
+          for (i = 0; i < mk.rows; i++) if (mk.data[i]) { inl++; keep.push(b[i * 2], b[i * 2 + 1]); }
+          if (!Hm.empty() && inl >= 10) {
+            var H = Array.prototype.slice.call(Hm.data64F);
+            res = q.map(function (p) { var r = AR.applyH(H, p[0] * k, p[1] * k); return [r[0] / k, r[1] / k]; });
+            fl.pts.delete(); fl.pts = cv.matFromArray(keep.length / 2, 1, cv.CV_32FC2, keep); fl.n = keep.length / 2;
+          }
+          am.delete(); bm.delete(); mk.delete(); Hm.delete();
+        }
+      } finally { nxt.delete(); st1.delete(); er1.delete(); back.delete(); st2.delete(); er2.delete(); }
+      return res;
     }
     function step(t) {
       if (!cam || !cam.running) return;
       if (t - lastEnd > 25 && v.readyState >= 2) {
-        var c = (prev && roiTrack(prev)) || fullTrack();
-        if (c) {
-          var size = Math.hypot(c[1][0] - c[0][0], c[1][1] - c[0][1]);
-          if (prev) {
-            var jump = Math.max.apply(null, c.map(function (p, i) { return Math.hypot(p[0] - prev[i][0], p[1] - prev[i][1]); }));
-            if (jump < size * 0.25) c = c.map(function (p, i) { return [prev[i][0] + (p[0] - prev[i][0]) * 0.55, prev[i][1] + (p[1] - prev[i][1]) * 0.55]; });
+        px.drawImage(v, 0, 0, pw, ph);
+        rgba.data.set(px.getImageData(0, 0, pw, ph).data);
+        cv.cvtColor(rgba, gray, cv.COLOR_RGBA2GRAY);
+        var size = prev ? Math.hypot(prev[1][0] - prev[0][0], prev[1][1] - prev[0][1]) : 0;
+        var c = prev ? flow(gray, prev) : null;
+        fl.since++;
+        if (!c || fl.since >= 8 || fl.n < 40) { // fresh match: to correct drift, or because the flow lost the card
+          var m = (prev && roiTrack(prev)) || fullTrack();
+          if (m && c) {
+            var d = Math.max.apply(null, m.map(function (p, i) { return Math.hypot(p[0] - c[i][0], p[1] - c[i][1]); }));
+            // close: pull the flow towards the match; far: the flow drifted, take the match
+            c = d < size * 0.12 ? c.map(function (p, i) { return [p[0] + (m[i][0] - p[0]) * 0.5, p[1] + (m[i][1] - p[1]) * 0.5]; }) : m;
+          } else if (m) c = m;
+          if (m) { fl.miss = 0; seed(gray, c); fl.since = 0; }
+          else if (c) { // the flow still has something, but the card itself was not recognised: try again soon, give up after 3 tries
+            if (++fl.miss >= 3) c = null; else fl.since = 4;
           }
+        }
+        if (fl.prevG) fl.prevG.delete(); fl.prevG = gray.clone();
+        if (c) {
+          if (!smoothC) filt.reset();
+          smoothC = filt.step(c, t / 1000);
           prev = c; misses = 0;
-          var pose = AR.poseFromCorners(c, 1, cam.aspect, cam.K);
+          var pose = AR.poseFromCorners(smoothC, 1, cam.aspect, cam.K);
           if (pose) scene.setARPose(pose);
-        } else if (++misses > 4) { scene.setARPose(null); prev = null; }
-        var md = document.body.dataset.mode; $('arLost').hidden = scene.arVisible || (md !== 'attack' && md !== 'defend' && md !== 'viewer' && md !== 'intro');
+        } else if (++misses > 4) { scene.setARPose(null); prev = null; smoothC = null; if (fl.pts) { fl.pts.delete(); fl.pts = null; } fl.n = 0; }
+        var md = document.body.dataset.mode; $('arLost').hidden = scene.arVisible || (md !== 'attack' && md !== 'defend' && md !== 'viewer' && md !== 'intro' && md !== 'result');
         lastEnd = performance.now();
       }
       requestAnimationFrame(step);
     }
     requestAnimationFrame(step);
+  }
+  // One Euro filter on the 8 corner numbers: still hands -> heavy smoothing, fast moves -> little lag
+  function oneEuro(minCut, beta, dCut) {
+    var x = null, dx = null, tPrev = 0;
+    function alpha(cut, dt) { var tau = 1 / (2 * Math.PI * cut); return 1 / (1 + tau / dt); }
+    return {
+      reset: function () { x = null; },
+      step: function (c, t) {
+        var v = [].concat.apply([], c);
+        if (!x) { x = v.slice(); dx = v.map(function () { return 0; }); tPrev = t; }
+        else {
+          var dt = Math.max(1 / 120, Math.min(0.25, t - tPrev)); tPrev = t;
+          for (var i = 0; i < v.length; i++) {
+            var d = (v[i] - x[i]) / dt, ad = alpha(dCut, dt); dx[i] = dx[i] + ad * (d - dx[i]);
+            var a = alpha(minCut + beta * Math.abs(dx[i]), dt); x[i] = x[i] + a * (v[i] - x[i]);
+          }
+        }
+        return [[x[0], x[1]], [x[2], x[3]], [x[4], x[5]], [x[6], x[7]]];
+      }
+    };
   }
 
   // ----- photo -----
