@@ -1,0 +1,64 @@
+# AR Card Battle Demo (phone, 2 players, 3 rounds)
+
+Two players share one phone (hot-seat). Open index.html in portrait.
+Each player picks a different card on the title screen, then tap Start battle.
+
+Each round, Player 1 attacks once and Player 2 attacks once:
+1. Attacker picks Pounce / Snap / Feint in secret (the other player looks away).
+2. A full-screen "Pass the phone" curtain hides the pick until the defender taps Ready.
+3. Defender picks Guard / Dodge / Counter within 8 s (no pick = Guard).
+4. Both watch the exchange; the moves are revealed.
+The phone is then already with the next attacker, so there is one hand-off per turn.
+After round 3 (or a KO) the result screen shows the winner, a round log, Rematch and Change cards.
+
+Files
+- js/battle-engine.js  pure rules, no DOM. All rules in BATTLE_CONFIG, each marked owner / suggested.
+                       createBattle() -> state, chooseAttack(move), chooseDefence(move|null). Works in Node (module.exports).
+- js/creatures.js      three original demo creatures, sampled into coloured points (stand-in for v4.4 holo.txt assets).
+- js/scene.js          fake "cards on table" scene: perspective table, cards, point-cloud creatures, lunge / hit / guard / dodge / counter / KO.
+- js/app.js            screens, buttons, hot-seat turn order and the pass-the-phone curtain.
+- js/ar-tracker.js     card tracking maths, no DOM (window.CardAR, also module.exports):
+                       homography4, poseFromCorners(corners TL,TR,BR,BL, cardW, cardH, K) -> {R, t, K}, projectCard(pose, X, Y, Z),
+                       guessK(w, h), findCardQuad(cv, rgbaMat) for one photo, createTracker(cv) -> setReference(gray), track(gray) (ORB + RANSAC homography).
+- js/ar-mode.js        AR screens: live camera (lock the card, then track every frame) and photo (find the card in one picture, or tap its 4 corners).
+                       Loads OpenCV.js (about 10 MB) from jsDelivr only when AR is first used.
+- js/model-rig.js     3D creature from a rigged .glb (window.CardModel). three.js 0.170 (jsDelivr) loads it and draws the real
+                       mesh with the file's own materials and textures, in one shared WebGL renderer (room light, a key light,
+                       neutral tone mapping). scene.js lays that picture into its 2D canvas with a soft contact shadow.
+                       Clips in the file are used by name, the battle moves it lacks are added on the bones.
+                       load(arrayBuffer, {facing}) -> rig with report; rig.draw(mon, dt, now, view) poses and renders.
+                       view.M is the creature frame -> camera matrix and view.K the camera's pixel intrinsics, so the same call
+                       works for the table camera and for the card pose in AR. Without WebGL it falls back to a point cloud.
+                       Handles Draco and meshopt compressed files.
+- MOTIONS.md           the battle motion design: which action plays when, and the clip names a .glb can use to replace the added moves.
+- js/ui-options.js     "UI options" panel: 10 groups of 2 to 3 looks each, saved on the phone, applied live. "Copy my picks" copies the choices as text.
+
+Porting to v4.4: keep battle-engine.js as is; drive the existing whole-body lunge + glow from the result object
+(result.attacker / defender = p1 | p2, result.outcome = hit | guarded | guardBroken | dodged | countered | counterFailed, result.damage, result.reflect).
+On two pairs of glasses the curtain is not needed: each player picks on their own device.
+
+AR (the whole duel on your table)
+- Lay the card flat, long side pointing away. The page finds it by itself (no tap needed; "Lock card in the box" still works).
+  The duel mat unrolls from the card, Player 1's creature pops up on the real card, Player 2's on a virtual card across
+  the mat, and a floating panel behind the far card shows both HP and the round. The whole battle then plays on the table.
+- Live camera: "AR duel on your table (camera)". The page tracks the card every frame; if it leaves the view the duel
+  fades out and a hint asks to point back at it.
+- Inside Claude the page frame is not allowed to open the camera, so live AR only works when these same files are opened
+  from an https website (any static host). Inside Claude use "AR duel (photo)": the card is found in a photo
+  (or tap its 4 corners) and the duel is drawn on that still picture.
+- "Battle without AR" plays the same game on a drawn table.
+- No card image is stored in the page; the reference is taken from the camera when the card is found.
+- Card finding: edges, convex hull, then each side snapped to the outermost strong edge. Works for a dark card on a dark table.
+- Tested only with simulated camera frames in Node (corner error 4 to 11 px of 1080x1920), not yet on a real phone.
+
+Coordinates: card frame X right, Y down the card, Z into the table, card 1 unit wide (height 85/55).
+Scene world (x, y up, z towards player 1) maps to card (x, z, -y).
+
+3D model (.glb)
+- Title screen: "3D model: load .glb" picks a model file from the phone. It becomes a fourth card ("Moss Newt" for a file
+  whose name has "newt") and is kept on the phone (IndexedDB) for the next visit.
+- "Move lab" plays each action on its own: Idle, Walk, Pounce, Snap, Feint, Guard, Dodge, Counter, Hit, KO, Win.
+  Each button says whether the move comes from the file or is added by the game. "Turn model 90°" fixes a model that faces sideways.
+- Tested with a small rigged test newt (walk clip only) and a 480,000-triangle mesh; not yet with Grok's moss_newt_walkcycle.glb.
+- Mesh tests run headless (stack-gl, WebGL 1) with three 0.152, because three 0.170 skinning needs WebGL 2. The mesh matrix
+  matches scene.project() to about 2 px on the card (the rest is the creature's breathing).

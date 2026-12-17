@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>AR Card Battle Demo</title>
+<meta name="claude:search" content="A two-player phone card battle game demo: two original creatures stand as glowing point-cloud holograms on cards lying on a table, and two people take turns on one phone over three rounds. Each turn the attacker secretly picks a move, passes the phone, and the defender picks guard, dodge or counter. It can anchor the battle to a real business card on the table through the camera or a photo. Turn-based, rock-paper-scissors style, like an AR trading card duel in hot-seat mode.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE game, one night-time AR world: a card table seen through a phone
+   IDEA a tabletop duel with floating holographic HUD, as in the reference reel; hot-seat with a pass-the-phone curtain
+   PICTURE the live table: two cards, point-cloud creatures standing on them, sparks and damage numbers
+   COLOUR night ground #0a0e14, holo cyan #3de0ff, attack orange #ff7a2f, defence blue #4d8dff, HP green
+   TYPE Chakra Petch for headings and numbers + system sans for text
+   LAYOUT full-screen scene; HUD on top, action sheet at the bottom, both clear of the cards */
+:root{color-scheme:dark;--mvbg:#0f1620;--dlg:#111924;--cur:#070a0f;--bg:#0a0e14;--ink:#eef3f8;--mute:#9aabbd;--holo:#3de0ff;--atk:#ff7a2f;--def:#4d8dff;--hp:#4ade80;--bad:#ff4d5e;--panel:rgba(12,18,26,.86);--accent:var(--holo);--num:"Chakra Petch",-apple-system,sans-serif}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none}
+body[data-mode=attack]{--accent:var(--atk)}
+body[data-mode=defend]{--accent:var(--def)}
+#scene{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+.tint{position:fixed;inset:0;pointer-events:none;transition:background .6s}
+body[data-mode=attack] .tint{background:linear-gradient(0deg,rgba(255,122,47,.22),transparent 45%)}
+body[data-mode=defend] .tint{background:linear-gradient(180deg,rgba(255,77,94,.18),transparent 40%),linear-gradient(0deg,rgba(77,141,255,.24),transparent 45%)}
+.hud{position:fixed;left:0;right:0;top:0;padding:calc(env(safe-area-inset-top,0px) + 10px) max(14px,env(safe-area-inset-right,0px)) 0 max(14px,env(safe-area-inset-left,0px));display:grid;gap:8px;pointer-events:none}
+.round{justify-self:center;display:flex;align-items:center;gap:8px;font:700 14px var(--num);color:var(--holo);background:rgba(10,20,30,.7);border:1px solid rgba(61,224,255,.45);border-radius:999px;padding:4px 12px}
+.pip{width:9px;height:9px;border-radius:50%;border:1.5px solid var(--holo)}
+.pip.on{background:var(--holo);box-shadow:0 0 8px var(--holo)}
+.bars{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;background:rgba(8,16,24,.72);border:1px solid rgba(61,224,255,.4);border-radius:14px;padding:9px 12px;box-shadow:0 0 18px rgba(61,224,255,.15) inset}
+.who{display:flex;justify-content:space-between;align-items:baseline;gap:6px;font-size:13px;color:var(--mute);white-space:nowrap}
+.who b{color:var(--ink);font-size:15px;overflow:hidden;text-overflow:ellipsis}
+.who span{font:700 18px var(--num);color:var(--ink)}
+.bar{height:8px;border-radius:5px;background:rgba(255,255,255,.12);overflow:hidden;margin-top:4px}
+.bar i{display:block;height:100%;width:100%;background:var(--hp);border-radius:5px;transition:width .6s cubic-bezier(.3,1.3,.5,1),background .3s}
+.bar i.low{background:var(--bad)}
+.side-cpu .who,.side-cpu{text-align:right}
+.side-cpu .bar i{margin-left:auto}
+#banner{position:fixed;left:0;right:0;top:34%;text-align:center;pointer-events:none;opacity:0;transform:scale(.8)}
+#banner.show{animation:ban 1.25s ease forwards}
+#banner b{display:inline-block;font-size:clamp(30px,9vw,44px);font-weight:800;color:#fff;padding:6px 26px;background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--accent) 70%,transparent),transparent);text-shadow:0 2px 10px rgba(0,0,0,.6);letter-spacing:.04em}
+#banner small{display:block;font:700 14px var(--num);color:var(--accent);margin-top:4px;text-shadow:0 1px 6px #000}
+@keyframes ban{0%{opacity:0;transform:scale(1.25)}15%{opacity:1;transform:scale(1)}80%{opacity:1}100%{opacity:0;transform:scale(.96)}}
+#reveal{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 238px);transform:translateX(-50%);display:flex;gap:10px;align-items:center;background:var(--panel);border:1px solid rgba(255,255,255,.18);border-radius:999px;padding:7px 16px;font-size:15px;white-space:nowrap;opacity:0;transition:opacity .25s;pointer-events:none}
+#reveal.show{opacity:1}
+#reveal em{font-style:normal;color:var(--mute);font-size:13px}
+.sheet{position:fixed;left:0;right:0;bottom:0;padding:14px max(14px,env(safe-area-inset-right,0px)) calc(env(safe-area-inset-bottom,0px) + 14px) max(14px,env(safe-area-inset-left,0px));background:var(--panel);border-top:2px solid var(--accent);border-radius:20px 20px 0 0;box-shadow:0 -8px 30px color-mix(in srgb,var(--accent) 25%,transparent);transform:translateY(110%);transition:transform .35s cubic-bezier(.2,.9,.3,1.1),border-color .3s;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+.sheet.up{transform:none}
+.sheet h2{margin:0 0 4px;font-size:19px;display:flex;align-items:center;gap:8px}
+.sheet h2 svg{width:22px;height:22px;flex:none;color:var(--accent)}
+.sheet p.sub{margin:0 0 10px;color:var(--mute);font-size:14px}
+.tell{margin:0 0 10px;padding:9px 12px;border-radius:10px;background:rgba(255,77,94,.12);border-left:3px solid var(--bad);font-size:15px}
+.timer{height:5px;border-radius:3px;background:rgba(255,255,255,.12);margin:0 0 12px;overflow:hidden}
+.timer i{display:block;height:100%;background:var(--def);transform-origin:left}
+.timer.run i{animation:tick linear forwards}
+@keyframes tick{to{transform:scaleX(0);background:var(--bad)}}
+.moves{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+.mv{appearance:none;border:1.5px solid color-mix(in srgb,var(--accent) 65%,transparent);background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 22%,var(--mvbg)),var(--mvbg));color:var(--ink);border-radius:14px;padding:11px 6px 10px;min-height:104px;justify-items:center;font:inherit;text-align:center;cursor:pointer;display:grid;align-content:start;gap:3px;transition:transform .12s,opacity .2s}
+.mv:active{transform:scale(.95)}
+.mv:focus-visible{outline:3px solid #fff;outline-offset:2px}
+.mv:disabled{opacity:.4}
+.mv b{font-size:21px;line-height:1.1}
+.mv .pw{font:700 14px var(--num);color:var(--accent)}
+.mv small{font-size:12.5px;color:var(--mute);line-height:1.3}
+.over{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:space-between;padding:calc(env(safe-area-inset-top,0px) + 22px) max(16px,env(safe-area-inset-right,0px)) calc(env(safe-area-inset-bottom,0px) + 16px) max(16px,env(safe-area-inset-left,0px));background:linear-gradient(180deg,rgba(6,9,14,.9),rgba(6,9,14,.15) 32%,rgba(6,9,14,.15) 48%,rgba(6,9,14,.94) 70%);transition:opacity .3s}
+.over[hidden]{display:none}
+.over h1{margin:0;font-size:clamp(32px,10vw,46px);line-height:1.05;letter-spacing:-.02em}
+.over h1 span{display:block;font:700 15px var(--num);color:var(--holo);letter-spacing:.02em;margin-top:6px}
+.picks{display:grid;grid-template-columns:5.2em repeat(3,minmax(0,78px));gap:10px;align-items:center;margin-bottom:10px}
+.picks>span{font:700 15px var(--num);color:var(--holo)}
+.picks[data-side=p2]>span{color:#ffb070}
+.pick{appearance:none;border:2px solid transparent;background:none;padding:0;border-radius:12px;cursor:pointer;transition:transform .15s}
+.pick img{display:block;width:100%;border-radius:10px}
+.pick[aria-pressed=true]{border-color:#ffb070;box-shadow:0 0 16px rgba(255,122,47,.6);transform:translateY(-4px)}
+.picks[data-side=p1] .pick[aria-pressed=true]{border-color:var(--holo);box-shadow:0 0 16px rgba(61,224,255,.55)}
+.pick:disabled{opacity:.3;cursor:not-allowed}
+.pick:focus-visible{outline:3px solid #fff}
+.row{display:flex;gap:10px;flex-wrap:wrap}
+.btn{appearance:none;border:0;border-radius:14px;min-height:50px;padding:0 18px;font:700 17px/1 inherit;color:#111;background:var(--atk);cursor:pointer;flex:1 1 auto}
+.btn.ghost{background:rgba(255,255,255,.1);color:var(--ink);border:1px solid rgba(255,255,255,.2);font-weight:600;font-size:15px}
+.btn:focus-visible{outline:3px solid #fff;outline-offset:2px}
+.note{margin:10px 0 0;font-size:13px;color:var(--mute)}
+.res{align-self:center;width:min(100%,420px);margin-top:auto;margin-bottom:auto;background:var(--panel);border:1px solid rgba(61,224,255,.4);border-radius:20px;padding:20px 18px}
+.res h1{font-size:clamp(34px,11vw,48px);text-align:center}
+.res p.why{text-align:center;color:var(--mute);margin:6px 0 14px}
+.log{width:100%;border-collapse:collapse;font-size:13.5px;margin-bottom:16px}
+.log td{padding:6px 4px;border-top:1px solid rgba(255,255,255,.1);vertical-align:top}
+.log td:first-child{font:700 13px var(--num);color:var(--holo);white-space:nowrap;width:2.6em}
+.log td.n{text-align:right;font-family:var(--num);white-space:nowrap}
+.curtain{position:fixed;inset:0;background:var(--cur);color:var(--ink);display:flex;align-items:center;justify-content:center;padding:24px;text-align:center}
+.curtain[hidden]{display:none}
+.curtain>div{width:min(100%,380px);display:grid;gap:12px;justify-items:center}
+.curtain svg{color:var(--holo)}
+.curtain h2{margin:0;font:700 28px/1.1 var(--num)}
+.curtain p{margin:0 0 8px;color:var(--mute)}
+.curtain .btn{width:100%}
+.row>label.btn{display:flex;align-items:center;justify-content:center;text-align:center}
+.lost{position:fixed;left:50%;top:40%;transform:translate(-50%,-50%);background:var(--panel);border:1px solid var(--holo);color:var(--ink);border-radius:999px;padding:9px 16px;font-size:15px;white-space:nowrap;pointer-events:none}
+.lost[hidden],.arov[hidden],.arov [hidden]{display:none}
+.arov{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:flex-end}
+.arov.dim{background:rgba(5,8,12,.82)}
+.guide{position:absolute;left:50%;top:10%;width:min(56vw,280px);aspect-ratio:55/85;transform:translateX(-50%);border:3px dashed var(--holo);border-radius:12px;box-shadow:0 0 0 100vmax rgba(0,0,0,.45),0 0 18px rgba(61,224,255,.5)}
+#arPick{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+.arbox{position:relative;margin:0 auto;width:min(100%,520px);background:var(--panel);border-top:1px solid rgba(61,224,255,.4);padding:16px max(16px,env(safe-area-inset-right,0px)) calc(env(safe-area-inset-bottom,0px) + 16px) max(16px,env(safe-area-inset-left,0px));border-radius:18px 18px 0 0}
+.arbox p{margin:0 0 12px;font-size:16px}
+.rules{position:fixed;inset:0;background:rgba(4,6,10,.8);display:flex;align-items:flex-end;justify-content:center;padding:16px}
+.rules[hidden]{display:none}
+.rules>div{width:min(100%,460px);background:var(--dlg);color:var(--ink);border:1px solid rgba(61,224,255,.4);border-radius:18px;padding:18px;max-height:92%;overflow:auto}
+.rules h2{margin:0 0 8px;font-size:20px}
+.rules table{width:100%;border-collapse:collapse;font-size:14px;margin:8px 0 12px}
+.rules th,.rules td{padding:7px 5px;border-bottom:1px solid rgba(255,255,255,.1);text-align:center}
+.rules th:first-child,.rules td:first-child{text-align:left}
+.good{color:var(--hp);font-weight:700}.bad{color:var(--bad);font-weight:700}
+.rules p{margin:6px 0;color:var(--mute);font-size:14px}
+/* ---------- UI options (body[data-ui-*]) ---------- */
+#uiBtn{position:fixed;top:calc(env(safe-area-inset-top,0px) + 8px);right:max(10px,env(safe-area-inset-right,0px));width:44px;height:44px;border-radius:50%;border:1px solid rgba(61,224,255,.45);background:var(--panel);color:var(--holo);display:grid;place-items:center;cursor:pointer;z-index:2}
+#uiBtn[hidden]{display:none}
+.uip fieldset{border:0;padding:0;margin:0 0 12px}
+.uip legend{font-weight:700;font-size:14px;margin-bottom:6px;color:var(--ink)}
+.seg{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:6px}
+.seg button{appearance:none;min-height:44px;border-radius:11px;border:1px solid rgba(127,140,160,.4);background:transparent;color:var(--ink);font:600 14px/1.15 inherit;padding:6px 4px;cursor:pointer}
+.seg button[aria-checked=true]{background:var(--holo);border-color:var(--holo);color:#071018}
+.seg button:focus-visible{outline:3px solid #fff;outline-offset:1px}
+#uiMsg{min-height:1.2em;font-size:13px;color:var(--mute);margin:4px 0 8px}
+#uiMsg.sel{user-select:text;-webkit-user-select:text;color:var(--ink)}
+body[data-ui-theme=neon]{--holo:#ff4fd8;--atk:#ffd23d;--def:#2ef2d0;--panel:rgba(30,6,38,.9);--mvbg:#1d0826;--dlg:#1a0721;--cur:#12031a}
+body[data-ui-theme=light]{color-scheme:light;--ink:#121922;--mute:#4b5a6b;--holo:#0a86b3;--atk:#f06a1d;--def:#2f6fe0;--panel:rgba(246,248,251,.95);--mvbg:#ffffff;--dlg:#f6f8fb;--cur:#eef2f6}
+body[data-ui-theme=light] .bars,body[data-ui-theme=light] .round{background:var(--panel)}
+body[data-ui-theme=light] .over{background:linear-gradient(180deg,rgba(240,244,248,.92),rgba(240,244,248,.1) 32%,rgba(240,244,248,.1) 48%,rgba(240,244,248,.95) 70%)}
+body[data-ui-theme=light] .btn.ghost{background:rgba(0,0,0,.06);border-color:rgba(0,0,0,.18)}
+body[data-ui-hud=numbers] .bar{display:none}
+body[data-ui-hud=numbers] .who span{font-size:32px;line-height:1}
+body[data-ui-hud=float] .bars{display:none}
+body[data-ui-bar=segments] .bar{height:10px;-webkit-mask:repeating-linear-gradient(90deg,#000 0 8.6%,transparent 8.6% 10%);mask:repeating-linear-gradient(90deg,#000 0 8.6%,transparent 8.6% 10%)}
+.mv .ic{display:none;width:36px;height:36px;color:var(--accent)}
+body[data-ui-moves=icons] .mv .ic{display:block}
+body[data-ui-moves=icons] .mv small{display:none}
+body[data-ui-moves=icons] .mv{min-height:96px;align-content:center}
+body[data-ui-moves=rows] .moves{grid-template-columns:minmax(0,1fr)}
+body[data-ui-moves=rows] .mv{min-height:56px;grid-template-columns:6.5em auto minmax(0,1fr);align-items:center;justify-items:start;text-align:left;padding:8px 12px;gap:10px}
+body[data-ui-moves=rows] .mv b{font-size:18px}
+body[data-ui-sheet=compact] .sheet p.sub,body[data-ui-sheet=compact] .tell{display:none}
+body[data-ui-sheet=compact] .sheet{padding-top:10px}
+body[data-ui-sheet=compact] .sheet h2{font-size:16px;margin-bottom:8px}
+body[data-ui-sheet=compact] .mv small{display:none}
+body[data-ui-sheet=compact] .mv{min-height:70px}
+body[data-ui-banner=small] #banner b{font-size:18px;padding:6px 16px;border-radius:999px;background:var(--panel);border:1px solid var(--accent);color:var(--ink);text-shadow:none;letter-spacing:0}
+body[data-ui-banner=small] #banner small{display:none}
+body[data-ui-banner=off] #banner{display:none}
+#curImg{display:none;width:150px;border-radius:12px;box-shadow:0 0 24px rgba(61,224,255,.4)}
+body[data-ui-curtain=card] #curImg{display:block}
+body[data-ui-curtain=card] .curtain>div>svg{display:none}
+#curBtn{position:relative;overflow:hidden}
+#curBtn i{position:absolute;left:0;top:0;bottom:0;width:0;background:rgba(255,255,255,.35)}
+#curBtn.holding i{width:100%;transition:width .8s linear}
+#curBtn span{position:relative}
+body[data-ui-timer=off] .timer{display:none}
+.lab{position:fixed;left:0;right:0;bottom:0;max-height:58%;overflow:auto;padding:14px max(14px,env(safe-area-inset-right,0px)) calc(env(safe-area-inset-bottom,0px) + 14px) max(14px,env(safe-area-inset-left,0px));background:var(--panel);border-top:2px solid var(--accent);border-radius:20px 20px 0 0;color:var(--ink)}
+.lab [hidden]{display:none}.lab h2{margin:0 0 4px;font-size:18px}.lab p{margin:0 0 10px;font-size:13px;line-height:1.4;color:var(--mute)}
+.labmoves{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:10px}
+.labmoves button{appearance:none;min-height:46px;border-radius:12px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.08);color:var(--ink);font:600 14px/1.1 inherit;cursor:pointer;padding:4px}
+.labmoves button small{display:block;font-size:10px;font-weight:500;opacity:.7;margin-top:3px}
+.labmoves button.file{border-color:var(--accent)}
+.labmoves button[aria-pressed=true]{background:var(--accent);color:#111}
+body[data-ui-theme=light] .labmoves button{background:rgba(0,0,0,.05);border-color:rgba(0,0,0,.18)}
+@media (min-width:700px){.lab{max-width:560px;margin:0 auto}}
+@media (prefers-reduced-motion:reduce){#banner.show{animation-duration:.01s}.sheet{transition:none}}
+@media (min-width:700px){.sheet,.hud{max-width:560px;margin:0 auto}.over{align-items:center}.over>*{width:min(100%,520px)}}
+</style>
+</head>
+<body data-mode="title">
+<canvas id="scene" aria-label="Battle table: two cards on a table with creatures standing on them"></canvas>
+<div class="tint"></div>
+
+<div class="hud" id="hud" hidden>
+  <div class="round"><span id="roundTxt">Round 1 / 3</span><span class="pip" id="p1"></span><span class="pip" id="p2"></span><span class="pip" id="p3"></span></div>
+  <div class="bars">
+    <div class="side-me"><div class="who"><b id="meName">P1</b><span id="meHp">100</span></div><div class="bar"><i id="meBar"></i></div></div>
+    <div class="side-cpu"><div class="who"><span id="cpuHp">100</span><b id="cpuName">P2</b></div><div class="bar"><i id="cpuBar"></i></div></div>
+  </div>
+</div>
+
+<div id="banner"><b id="banTxt">Attack</b><small id="banSub">ROUND 1</small></div>
+<div id="reveal"></div>
+
+<section class="sheet" id="atkSheet" aria-label="Attack screen">
+  <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 20 16 8M14 4l6 6-3 1-4-4zM6 14l4 4M3 21l2-2"/></svg><span id="atkH">Player 1: pick an attack</span></h2>
+  <p class="sub" id="atkSub">Player 2, look away. Your pick stays hidden.</p>
+  <div class="moves" id="atkMoves"></div>
+</section>
+
+<section class="sheet" id="defSheet" aria-label="Defence screen">
+  <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z"/></svg><span id="defH">Player 2: pick a defence</span></h2>
+  <p class="tell" id="tell">Player 1 has locked in an attack. Guess it.</p>
+  <div class="timer" id="timer"><i></i></div>
+  <div class="moves" id="defMoves"></div>
+</section>
+
+<div class="over" id="title">
+  <header><h1>Card Battle Demo<span>2 PLAYERS · 1 PHONE · 3 ROUNDS</span></h1></header>
+  <div>
+    <div class="picks" id="picks1" data-side="p1"><span>Player 1</span></div>
+    <div class="picks" id="picks2" data-side="p2"><span>Player 2</span></div>
+    <div class="row">
+      <button class="btn" id="arCamBtn">AR duel on your table (camera)</button>
+      <label class="btn" for="photo">AR duel (photo)</label>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="btn ghost" id="startBtn">Battle without AR</button>
+      <button class="btn ghost" id="rulesBtn">How to play</button>
+      <button class="btn ghost" id="uiOpen">UI options</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label class="btn ghost" for="glbFile">3D model: load .glb</label>
+      <button class="btn ghost" id="labOpen">Move lab</button>
+    </div>
+    <input type="file" id="photo" accept="image/*" hidden>
+    <input type="file" id="glbFile" hidden>
+    <p class="note" id="modelNote" hidden></p>
+    <p class="note" id="titleNote">Lay your card flat on the table. The duel mat unrolls from it and both creatures pop up. Original demo creatures.</p>
+  </div>
+</div>
+
+<section class="lab" id="lab" hidden aria-labelledby="labH">
+  <h2 id="labH">Move lab</h2>
+  <p id="labInfo"></p>
+  <div class="labmoves" id="labMoves"></div>
+  <p id="labNow" aria-live="polite"></p>
+  <div class="row"><button class="btn ghost" id="labTurn">Turn model 90°</button><label class="btn ghost" for="glbFile" id="labLoad" hidden>Load .glb</label><button class="btn ghost" id="labRemove">Remove model</button><button class="btn" id="labClose">Done</button></div>
+</section>
+
+<button id="uiBtn" aria-label="UI options" hidden><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg></button>
+
+<div class="rules uip" id="uiPanel" hidden>
+  <div role="dialog" aria-labelledby="uiH">
+    <h2 id="uiH">UI options</h2>
+    <p>Pick a look for each part. The game changes straight away, so you can compare.</p>
+    <div id="uiGroups"></div>
+    <p id="uiMsg"></p>
+    <div class="row"><button class="btn" id="uiDone">Done</button><button class="btn ghost" id="uiCopy">Copy my picks</button><button class="btn ghost" id="uiReset">Reset</button></div>
+  </div>
+</div>
+
+<div class="lost" id="arLost" hidden>Point the camera at your card</div>
+
+<div class="arov" id="arOv" hidden>
+  <div class="guide" id="arGuide" hidden></div>
+  <canvas id="arPick" hidden></canvas>
+  <div class="arbox"><p id="arTxt"></p><div class="row" id="arBtns"></div></div>
+</div>
+
+<div class="curtain" id="curtain" hidden>
+  <div>
+    <svg viewBox="0 0 64 64" width="64" height="64" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" aria-hidden="true"><rect x="20" y="6" width="24" height="44" rx="5"/><path d="M28 43h8M6 54c8 6 44 6 52 0"/></svg>
+    <img id="curImg" alt="">
+    <h2 id="curH">Pass the phone to Player 2</h2>
+    <p id="curP">Player 1, look away. Player 2, tap when you are holding the phone.</p>
+    <button class="btn" id="curBtn">I'm Player 2, ready</button>
+  </div>
+</div>
+
+<div class="over" id="result" hidden>
+  <div class="res">
+    <h1 id="resTitle">Player 1 wins!</h1>
+    <p class="why" id="resWhy"></p>
+    <table class="log"><tbody id="resLog"></tbody></table>
+    <div class="row"><button class="btn" id="againBtn">Rematch</button><button class="btn ghost" id="swapBtn">Change cards</button></div>
+  </div>
+</div>
+
+<div class="rules" id="rules" hidden>
+  <div role="dialog" aria-labelledby="rulesH">
+    <h2 id="rulesH">How to play</h2>
+    <p>Three rounds. In each round Player 1 attacks once and Player 2 attacks once. The attacker picks a move in secret, then passes the phone, and the defender guesses a defence. HP 0 loses; after round 3 the higher HP wins.</p>
+    <table id="rulesTable"></table>
+    <p>Defenders have a few seconds after tapping Ready. No pick in time means Guard.</p>
+    <p>AR: lay a business card on the table. Live camera: fit it in the box and tap Lock, then the battle stays on the card as you move the phone. Photo: take one picture of the card and the battle plays on it.</p>
+    <button class="btn" id="rulesClose" style="width:100%;margin-top:6px">Got it</button>
+  </div>
+</div>
+
+<script src="js/battle-engine.js"></script>
+<script src="js/creatures.js"></script>
+<script src="js/ar-tracker.js"></script>
+<script src="js/scene.js"></script>
+<script src="js/model-rig.js"></script>
+<script src="js/ar-mode.js"></script>
+<script src="js/ui-options.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

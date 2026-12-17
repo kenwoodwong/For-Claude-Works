@@ -1,0 +1,274 @@
+/* AR screens: live camera (lock the card, then track it every frame) and photo (find the card in one picture).
+ * Uses ar-tracker.js for the maths and OpenCV.js from a CDN, loaded only when an AR mode is chosen. */
+(function (root) {
+  'use strict';
+  var CV_URL = 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/dist/opencv.js';
+  var CARD_ASPECT = 85 / 55; // business-card size, portrait
+  var REF_W = 300, PROC_LONG = 960;
+  var $ = function (id) { return document.getElementById(id); };
+  var AR = root.CardAR;
+  var cam = null; // { video, stream, tracker, running, ... }
+
+  // ----- one overlay for every AR step -----
+  function panel(text, buttons, opts) {
+    opts = opts || {};
+    var ov = $('arOv');
+    ov.hidden = false; ov.classList.toggle('dim', !!opts.dim);
+    $('arGuide').hidden = !opts.guide; $('arPick').hidden = !opts.pick;
+    $('arTxt').textContent = text;
+    var row = $('arBtns'); row.innerHTML = '';
+    (buttons || []).forEach(function (b) {
+      var el = document.createElement('button'); el.className = 'btn' + (b.primary ? '' : ' ghost'); el.textContent = b.label;
+      el.onclick = b.fn; row.appendChild(el);
+    });
+    var first = row.querySelector('button'); if (first) first.focus();
+  }
+  function closePanel() { $('arOv').hidden = true; }
+
+  // ----- OpenCV.js, loaded once -----
+  var cvPromise = null;
+  function loadCV() {
+    // cv is itself a thenable whose then() hands back cv, so resolving a promise with it loops forever.
+    // Wrap it in a plain object.
+    if (root.cv && root.cv.Mat) return Promise.resolve({ cv: root.cv });
+    if (cvPromise) return cvPromise;
+    cvPromise = new Promise(function (res, rej) {
+      var t0 = Date.now();
+      panel('Loading the vision library (about 10 MB)…', [], { dim: true });
+      var s = document.createElement('script'); s.src = CV_URL; s.async = true;
+      s.onerror = function () { cvPromise = null; rej(new Error('The vision library did not load. Check the connection and try again.')); };
+      document.head.appendChild(s);
+      var iv = setInterval(function () {
+        var secs = Math.round((Date.now() - t0) / 1000);
+        if (root.cv && root.cv.Mat) { clearInterval(iv); res({ cv: root.cv }); return; }
+        if (secs > 120) { clearInterval(iv); cvPromise = null; rej(new Error('The vision library took too long to load.')); return; }
+        $('arTxt').textContent = 'Loading the vision library (about 10 MB)… ' + secs + ' s';
+      }, 250);
+    });
+    return cvPromise;
+  }
+
+  function fail(msg, retry, back) {
+    panel(msg, [{ label: 'Try again', primary: true, fn: retry }, { label: 'Back', fn: back }], { dim: true });
+  }
+
+  // ----- live camera -----
+  function cameraAllowedHere() {
+    var fp = document.permissionsPolicy || document.featurePolicy;
+    try { if (fp && fp.allowsFeature) return fp.allowsFeature('camera'); } catch (e) { /* unknown */ }
+    return true;
+  }
+
+  function camera(o) {
+    var scene = o.scene;
+    var back = function () { stop(); closePanel(); o.onCancel && o.onCancel(); };
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !cameraAllowedHere()) return noCamera(o, back);
+    panel('Opening the camera…', [], { dim: true });
+    navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } })
+      .then(function (stream) {
+        var v = document.createElement('video'); v.playsInline = true; v.muted = true; v.setAttribute('playsinline', ''); v.srcObject = stream;
+        cam = { video: v, stream: stream, running: false };
+        return v.play().then(function () { return new Promise(function (r) { if (v.videoWidth) r(); else v.onloadedmetadata = function () { r(); }; }); });
+      })
+      .then(function () {
+        scene.setAR({ src: cam.video, srcW: cam.video.videoWidth, srcH: cam.video.videoHeight, cardW: 1, cardH: CARD_ASPECT });
+        return loadCV();
+      })
+      .then(function (L) { lockScreen(L.cv, o, back); })
+      .catch(function (e) {
+        if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError' || e.name === 'NotFoundError' || e.name === 'NotReadableError')) { stop(); return noCamera(o, back); }
+        fail(e && e.message ? e.message : 'Something went wrong while starting AR.', function () { camera(o); }, back);
+      });
+  }
+  function noCamera(o, back) {
+    panel('This page can’t open the live camera. Inside Claude, take a photo of your card instead. Live AR works when the same files are opened from an https website.',
+      [{ label: 'Use a photo', primary: true, fn: function () { back(); $('photo').click(); } }, { label: 'Back', fn: back }], { dim: true });
+  }
+
+  // Live: look for the card by itself (any card-shaped rectangle, seen 3 times in a row), then lock on to it.
+  // "Lock card" with the dashed box stays as a manual fallback.
+  function lockScreen(cv, o, back) {
+    panel('Put your card flat on the table, long side pointing away from you, and aim the camera at it. It locks on by itself.', [
+      { label: 'Lock card in the box', fn: function () { lock(cv, o, back); } },
+      { label: 'Back', fn: back }], { guide: true });
+    autoScan(cv, o, back);
+  }
+  function cardLike(q, w, h) {
+    if (!AR.quadOk(q, w, h)) return false;
+    var d = function (a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1]); };
+    var s1 = (d(q[0], q[1]) + d(q[2], q[3])) / 2, s2 = (d(q[1], q[2]) + d(q[3], q[0])) / 2, r = Math.max(s1, s2) / Math.min(s1, s2);
+    var area = 0; for (var i = 0; i < 4; i++) { var a = q[i], b = q[(i + 1) % 4]; area += a[0] * b[1] - b[0] * a[1]; }
+    return r > 1.1 && r < 2.6 && Math.abs(area) / 2 > w * h * 0.012;
+  }
+  function autoScan(cv, o, back) {
+    var v = cam.video, vw = v.videoWidth, vh = v.videoHeight, k = Math.min(1, 640 / Math.max(vw, vh));
+    var pw = Math.round(vw * k), ph = Math.round(vh * k), c = document.createElement('canvas'); c.width = pw; c.height = ph;
+    var x = c.getContext('2d', { willReadFrequently: true }), hits = [];
+    cam.scanning = true;
+    function close(a, b) { var s = Math.hypot(a[1][0] - a[0][0], a[1][1] - a[0][1]); return a.every(function (p, i) { return Math.hypot(p[0] - b[i][0], p[1] - b[i][1]) < s * 0.12; }); }
+    (function tick() {
+      if (!cam || !cam.scanning) return;
+      var q = null;
+      if (v.readyState >= 2) {
+        x.drawImage(v, 0, 0, pw, ph);
+        var m = cv.matFromImageData(x.getImageData(0, 0, pw, ph));
+        try { q = AR.findCardQuad(cv, m); } catch (e) { q = null; } finally { m.delete(); }
+        if (q && !cardLike(q, pw, ph)) q = null;
+      }
+      if (q) { hits = hits.length && close(hits[hits.length - 1], q) ? hits.concat([q]) : [q]; $('arTxt').textContent = 'Card found, hold still…'; }
+      else hits = [];
+      if (hits.length >= 3) { cam.scanning = false; lockQuad(cv, o, back, q.map(function (p) { return [p[0] / k, p[1] / k]; })); return; }
+      cam.scanT = setTimeout(tick, 180);
+    })();
+  }
+  function lockQuad(cv, o, back, corners) { // reference = the card itself, warped flat
+    var v = cam.video, vw = v.videoWidth, vh = v.videoHeight, k = Math.min(1, 1280 / Math.max(vw, vh));
+    var c = document.createElement('canvas'); c.width = Math.round(vw * k); c.height = Math.round(vh * k);
+    var x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(v, 0, 0, c.width, c.height);
+    var rgba = cv.matFromImageData(x.getImageData(0, 0, c.width, c.height)), gray = new cv.Mat(), ref = new cv.Mat();
+    var rh = Math.round(REF_W * CARD_ASPECT);
+    var src = cv.matFromArray(4, 1, cv.CV_32FC2, [].concat.apply([], corners.map(function (p) { return [p[0] * k, p[1] * k]; })));
+    var dst = cv.matFromArray(4, 1, cv.CV_32FC2, [0, 0, REF_W, 0, REF_W, rh, 0, rh]), M = cv.getPerspectiveTransform(src, dst);
+    cv.cvtColor(rgba, gray, cv.COLOR_RGBA2GRAY); cv.warpPerspective(gray, ref, M, new cv.Size(REF_W, rh));
+    if (!cam.tracker) cam.tracker = AR.createTracker(cv);
+    var r = cam.tracker.setReference(ref);
+    [rgba, gray, ref, src, dst, M].forEach(function (mm) { mm.delete(); });
+    if (!r.ok) { $('arTxt').textContent = 'That card is too plain to follow. Try one with more printing, or brighter light.'; setTimeout(function () { if (cam) autoScan(cv, o, back); }, 1200); return; }
+    cam.aspect = CARD_ASPECT; cam.K = AR.guessK(vw, vh);
+    closePanel(); startTracking(cv, o.scene, corners);
+    o.scene.setARPose(AR.poseFromCorners(corners, 1, CARD_ASPECT, cam.K));
+    o.onReady();
+  }
+
+  function lock(cv, o, back) {
+    if (cam) { cam.scanning = false; clearTimeout(cam.scanT); }
+    var v = cam.video, vw = v.videoWidth, vh = v.videoHeight;
+    var W = innerWidth, H = innerHeight, s = Math.max(W / vw, H / vh), ox = (W - vw * s) / 2, oy = (H - vh * s) / 2;
+    var g = $('arGuide').getBoundingClientRect();
+    var sx = (g.left - ox) / s, sy = (g.top - oy) / s, sw = g.width / s, sh = g.height / s;
+    var rh = Math.round(REF_W * sh / sw), c = document.createElement('canvas'); c.width = REF_W; c.height = rh;
+    var x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(v, sx, sy, sw, sh, 0, 0, REF_W, rh);
+    var img = x.getImageData(0, 0, REF_W, rh), rgba = cv.matFromImageData(img), gray = new cv.Mat();
+    cv.cvtColor(rgba, gray, cv.COLOR_RGBA2GRAY);
+    if (!cam.tracker) cam.tracker = AR.createTracker(cv);
+    var r = cam.tracker.setReference(gray); rgba.delete(); gray.delete();
+    if (!r.ok) { $('arTxt').textContent = 'Not enough detail to lock on. Try brighter light, or a card with more printing, then tap Lock again.'; autoScan(cv, o, back); return; }
+    cam.aspect = rh / REF_W; cam.K = AR.guessK(vw, vh);
+    closePanel(); startTracking(cv, o.scene);
+    o.onReady();
+  }
+
+  function startTracking(cv, scene, first) {
+    // Full frame when the card is lost; otherwise only the area around where it was last seen, at higher detail.
+    // A small card in a big frame gets few features of its own, so searching near it keeps the fit tight.
+    var v = cam.video, vw = v.videoWidth, vh = v.videoHeight, k = Math.min(1, PROC_LONG / Math.max(vw, vh));
+    var pw = Math.round(vw * k), ph = Math.round(vh * k);
+    var pc = document.createElement('canvas'); pc.width = pw; pc.height = ph;
+    var px = pc.getContext('2d', { willReadFrequently: true });
+    var rc = document.createElement('canvas'), rx = rc.getContext('2d', { willReadFrequently: true });
+    var rgba = new cv.Mat(ph, pw, cv.CV_8UC4), gray = new cv.Mat();
+    var prev = first || null, misses = 0, lastEnd = 0;
+    cam.running = true; cam.mats = [rgba, gray];
+    function roiTrack(q) {
+      var xs = q.map(function (p) { return p[0]; }), ys = q.map(function (p) { return p[1]; });
+      var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs), y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys);
+      var m = 0.6 * Math.max(x1 - x0, y1 - y0);
+      x0 = Math.max(0, x0 - m); y0 = Math.max(0, y0 - m); x1 = Math.min(vw, x1 + m); y1 = Math.min(vh, y1 + m);
+      var bw = x1 - x0, bh = y1 - y0; if (bw < 40 || bh < 40) return null;
+      var sc = Math.min(2, 640 / Math.max(bw, bh)), cw = Math.round(bw * sc), ch = Math.round(bh * sc);
+      if (rc.width !== cw) rc.width = cw; if (rc.height !== ch) rc.height = ch;
+      rx.drawImage(v, x0, y0, bw, bh, 0, 0, cw, ch);
+      var m4 = cv.matFromImageData(rx.getImageData(0, 0, cw, ch)), g = new cv.Mat(), r = null;
+      try { cv.cvtColor(m4, g, cv.COLOR_RGBA2GRAY); r = cam.tracker.track(g); } catch (e) { r = null; } finally { m4.delete(); g.delete(); }
+      return r ? r.corners.map(function (p) { return [x0 + p[0] / sc, y0 + p[1] / sc]; }) : null;
+    }
+    function fullTrack() {
+      px.drawImage(v, 0, 0, pw, ph);
+      rgba.data.set(px.getImageData(0, 0, pw, ph).data);
+      cv.cvtColor(rgba, gray, cv.COLOR_RGBA2GRAY);
+      var r = null; try { r = cam.tracker.track(gray); } catch (e) { r = null; }
+      return r ? r.corners.map(function (p) { return [p[0] / k, p[1] / k]; }) : null;
+    }
+    function step(t) {
+      if (!cam || !cam.running) return;
+      if (t - lastEnd > 25 && v.readyState >= 2) {
+        var c = (prev && roiTrack(prev)) || fullTrack();
+        if (c) {
+          var size = Math.hypot(c[1][0] - c[0][0], c[1][1] - c[0][1]);
+          if (prev) {
+            var jump = Math.max.apply(null, c.map(function (p, i) { return Math.hypot(p[0] - prev[i][0], p[1] - prev[i][1]); }));
+            if (jump < size * 0.25) c = c.map(function (p, i) { return [prev[i][0] + (p[0] - prev[i][0]) * 0.55, prev[i][1] + (p[1] - prev[i][1]) * 0.55]; });
+          }
+          prev = c; misses = 0;
+          var pose = AR.poseFromCorners(c, 1, cam.aspect, cam.K);
+          if (pose) scene.setARPose(pose);
+        } else if (++misses > 4) { scene.setARPose(null); prev = null; }
+        var md = document.body.dataset.mode; $('arLost').hidden = scene.arVisible || (md !== 'attack' && md !== 'defend' && md !== 'viewer' && md !== 'intro');
+        lastEnd = performance.now();
+      }
+      requestAnimationFrame(step);
+    }
+    requestAnimationFrame(step);
+  }
+
+  // ----- photo -----
+  function photo(file, o) {
+    var scene = o.scene, back = function () { closePanel(); o.onCancel && o.onCancel(); };
+    var url = URL.createObjectURL(file), img = new Image();
+    panel('Reading the photo…', [], { dim: true });
+    img.onerror = function () { fail('That file could not be read as a photo.', back, back); };
+    img.onload = function () {
+      var long = Math.max(img.naturalWidth, img.naturalHeight), k = Math.min(1, 1600 / long);
+      var c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+      var x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+      loadCV().then(function (L) {
+        var cv = L.cv, m = cv.matFromImageData(x.getImageData(0, 0, c.width, c.height)), q = null;
+        try { q = AR.findCardQuad(cv, m); } finally { m.delete(); }
+        var go = function (corners) {
+          var pose = AR.poseFromCorners(corners, 1, CARD_ASPECT, AR.guessK(c.width, c.height));
+          if (!pose) return pickCorners(c, go, back);
+          stop(); scene.setAR({ src: c, srcW: c.width, srcH: c.height, cardW: 1, cardH: CARD_ASPECT, fitCard: true });
+          scene.setARPose(pose); closePanel(); o.onReady();
+        };
+        if (q) go(q); else pickCorners(c, go, back);
+      }).catch(function (e) { fail(e.message, function () { photo(file, o); }, back); });
+    };
+    img.src = url;
+  }
+
+  // tap the four corners when the card can't be found automatically
+  function pickCorners(src, done, back) {
+    var cv = $('arPick'), pts = [];
+    panel('I couldn’t find the card. Tap its four corners.', [
+      { label: 'Undo', fn: function () { pts.pop(); draw(); } }, { label: 'Back', fn: back }], { pick: true, dim: true });
+    var dpr = Math.min(2, devicePixelRatio || 1), W = innerWidth, H = innerHeight;
+    cv.width = W * dpr; cv.height = H * dpr;
+    var x = cv.getContext('2d'), s = Math.min(W / src.width, (H * 0.78) / src.height), ox = (W - src.width * s) / 2, oy = 12;
+    function draw() {
+      x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, W, H);
+      x.drawImage(src, ox, oy, src.width * s, src.height * s);
+      x.strokeStyle = '#3de0ff'; x.fillStyle = '#3de0ff'; x.lineWidth = 2;
+      x.beginPath(); pts.forEach(function (p, i) { var X = ox + p[0] * s, Y = oy + p[1] * s; i ? x.lineTo(X, Y) : x.moveTo(X, Y); }); if (pts.length === 4) x.closePath(); x.stroke();
+      pts.forEach(function (p) { x.beginPath(); x.arc(ox + p[0] * s, oy + p[1] * s, 7, 0, Math.PI * 2); x.fill(); });
+    }
+    cv.onpointerdown = function (e) {
+      if (pts.length >= 4) return;
+      var r = cv.getBoundingClientRect(), px = (e.clientX - r.left - ox) / s, py = (e.clientY - r.top - oy) / s;
+      if (px < 0 || py < 0 || px > src.width || py > src.height) return;
+      pts.push([px, py]); draw();
+      if (pts.length === 4) setTimeout(function () { var q = AR.orderCorners(pts); if (AR.quadOk(q, src.width, src.height)) done(q); else { pts = []; draw(); $('arTxt').textContent = 'Those corners don’t make a card shape. Tap the four corners again.'; } }, 250);
+    };
+    draw();
+  }
+
+  function stop() {
+    if (!cam) return;
+    cam.running = false; cam.scanning = false; clearTimeout(cam.scanT);
+    if (cam.stream) cam.stream.getTracks().forEach(function (t) { t.stop(); });
+    if (cam.tracker) cam.tracker.delete();
+    if (cam.mats) cam.mats.forEach(function (m) { m.delete(); });
+    cam = null; $('arLost').hidden = true;
+  }
+
+  root.CardARMode = { camera: camera, photo: photo, stop: stop, loadCV: loadCV, get live() { return !!(cam && cam.running); } };
+})(this);
