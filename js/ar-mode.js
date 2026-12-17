@@ -9,19 +9,37 @@
   var AR = root.CardAR;
   var cam = null; // { video, stream, tracker, running, ... }
 
-  // ----- the phone's tilt: the table is level, so gravity tells us how the card lies better than its four corners -----
-  var grav = null, gravT = 0, gravTest = null, motionOn = false;
+  // ----- the phone's own orientation (gyro + gravity, fused by the phone) -----
+  // The table is level and the card does not move, so: tilt comes from gravity, and quick turns of the phone come from
+  // the gyro. The camera only has to say where the card is and which way it points, and that is smoothed in a frame
+  // fixed to the room, where it barely changes while the phone shakes.
+  var ori = [], oriTest = null, motionOn = false; // ring buffer of { t, a, b, g } (ms, radians)
   function onOri(e) {
     if (e.beta == null || e.gamma == null) return;
-    var b = e.beta * Math.PI / 180, g = e.gamma * Math.PI / 180;
-    var dx = Math.sin(g) * Math.cos(b), dy = -Math.sin(b), dz = -Math.cos(g) * Math.cos(b); // "down" in phone coords (x right, y up, z out of the screen)
-    var a = ((screen.orientation && screen.orientation.angle) || +root.orientation || 0) * Math.PI / 180;
-    var sx = dx * Math.cos(a) - dy * Math.sin(a), sy = dx * Math.sin(a) + dy * Math.cos(a);
-    var v = [sx, -sy, -dz]; // back camera: x right, y down, z forward
-    if (grav && performance.now() - gravT < 300) v = [grav[0] + (v[0] - grav[0]) * 0.6, grav[1] + (v[1] - grav[1]) * 0.6, grav[2] + (v[2] - grav[2]) * 0.6];
-    var l = Math.hypot(v[0], v[1], v[2]) || 1; grav = [v[0] / l, v[1] / l, v[2] / l]; gravT = performance.now();
+    var D = Math.PI / 180, t = e.timeStamp || performance.now();
+    ori.push({ t: t, a: (e.alpha || 0) * D, b: e.beta * D, g: e.gamma * D });
+    if (ori.length > 90) ori.shift();
   }
-  function gravNow() { return gravTest || (grav && performance.now() - gravT < 1000 ? grav : null); }
+  function wrapA(x) { while (x > Math.PI) x -= 2 * Math.PI; while (x < -Math.PI) x += 2 * Math.PI; return x; }
+  // camera -> room rotation (row-major 3x3). Room: z up. Camera: x right, y down, z forward (back camera).
+  function rwcFrom(a, b, g) {
+    var ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b), cg = Math.cos(g), sg = Math.sin(g);
+    var Rz = [ca, -sa, 0, sa, ca, 0, 0, 0, 1], Rx = [1, 0, 0, 0, cb, -sb, 0, sb, cb], Ry = [cg, 0, sg, 0, 1, 0, -sg, 0, cg];
+    var sc = ((screen.orientation && screen.orientation.angle) || +root.orientation || 0) * Math.PI / 180, cs = Math.cos(sc), ss = Math.sin(sc);
+    var S = [cs, ss, 0, -ss, cs, 0, 0, 0, 1], F = [1, 0, 0, 0, -1, 0, 0, 0, -1]; // screen -> phone, camera -> screen
+    return mul(mul(mul(Rz, Rx), Ry), mul(S, F));
+  }
+  function mul(A, B) { var C = []; for (var i = 0; i < 3; i++) for (var j = 0; j < 3; j++) C.push(A[i * 3] * B[j] + A[i * 3 + 1] * B[3 + j] + A[i * 3 + 2] * B[6 + j]); return C; }
+  function rwcAt(t) { // orientation at time t, from the samples on either side
+    if (oriTest) return oriTest(t);
+    var n = ori.length; if (!n || performance.now() - ori[n - 1].t > 1000) return null;
+    var i = n - 1; while (i > 0 && ori[i - 1].t >= t) i--;
+    var B = ori[i], A = ori[Math.max(0, i - 1)], u = B.t > A.t ? Math.max(0, Math.min(1, (t - A.t) / (B.t - A.t))) : 1;
+    if (t > ori[n - 1].t) { A = B = ori[n - 1]; u = 1; }
+    return rwcFrom(A.a + wrapA(B.a - A.a) * u, A.b + wrapA(B.b - A.b) * u, A.g + (B.g - A.g) * u);
+  }
+  function gravAt(t) { var R = rwcAt(t); return R ? [-R[6], -R[7], -R[8]] : null; } // room "down" in camera coords
+  function gravNow() { return gravAt(performance.now()); }
   // call from a tap (iPhone asks once for "motion and orientation"); without it the page uses the camera alone
   function askMotion() {
     if (motionOn || !root.DeviceOrientationEvent) return;
@@ -30,10 +48,13 @@
       try { DeviceOrientationEvent.requestPermission().then(function (r) { if (r === 'granted') on(); }, function () {}); } catch (e) { /* not allowed here */ }
     } else on();
   }
-  function arPose(corners, aspect) {
-    var p = AR.poseFromCorners(corners, 1, aspect, cam.K), g = gravNow();
+  function arPose(corners, aspect, t) {
+    // OpenCV's IPPE plane solve when the library is in (2-3x steadier than the homography pose), else the homography
+    var cv = root.cv && root.cv.Mat && root.cv.SOLVEPNP_IPPE != null ? root.cv : null;
+    var p = (cv && AR.poseIPPE(cv, corners, 1, aspect, cam.K)) || AR.poseFromCorners(corners, 1, aspect, cam.K), g = t == null ? gravNow() : gravAt(t);
     return p && g ? AR.levelPose(p, corners, 1, aspect, g, 1) : p;
   }
+
 
   // ----- one overlay for every AR step -----
   function panel(text, buttons, opts) {
@@ -231,6 +252,73 @@
     var fl = { prevG: null, pts: null, n: 0, since: 0, miss: 0 }, lk = { win: new cv.Size(21, 21), crit: new cv.TermCriteria(cv.TermCriteria_EPS | cv.TermCriteria_COUNT, 20, 0.03) };
     var filt = oneEuro(1.2, 0.015, 1.0), smoothC = null;
     var glide = glideFrom ? { from: glideFrom, t0: 0 } : null; // the mat glides from the slot onto the real card
+    // when was the frame being processed taken? requestVideoFrameCallback says (iPhone Safari 15.4+); else a guess
+    var frameT = null, vfDelay = 0;
+    if (v.requestVideoFrameCallback) {
+      var onVF = function (now, md) {
+        if (md && md.captureTime != null) { frameT = md.captureTime; vfDelay = 0; }
+        else { frameT = md && md.presentationTime != null ? md.presentationTime : now; vfDelay = 35; }
+        if (cam && cam.running) v.requestVideoFrameCallback(onVF);
+      };
+      v.requestVideoFrameCallback(onVF);
+    }
+    function frameTime() { return frameT != null ? frameT - vfDelay : performance.now() - 60; }
+    // the card in the room: which way it points (psi) and where it is from the phone (p, room axes); both stay put
+    // while the phone shakes, so they can be smoothed hard without lag. The phone's own turn is added back on drawing.
+    var room = null, fPsi = oneEuro(0.5, 1.2, 1.0), fP = oneEuro(3, 6, 1.0);
+    // the sensor and the camera are not in step; try a few delays and keep the one under which the card moves least
+    var TDS = [0, 20, 40, 60, 80, 110], tdScore = TDS.map(function () { return 0; }), tdPrev = TDS.map(function () { return null; }), td = 40;
+    // the camera's zoom (focal length) is not told to web pages: learn it, by finding the zoom under which the card's
+    // tilt from the image agrees with gravity. Only while the phone is still and the card is seen at an angle.
+    var FS = [], fsc = []; for (var fi = 0; fi <= 10; fi++) { FS.push(0.6 + fi * 0.05); fsc.push(0); }
+    var fN = 0, fUp = 0, LONG = Math.max(vw, vh);
+    function learnFocal(corners, aspect, ft) {
+      var R0 = rwcAt(ft), R1 = rwcAt(ft - 80); if (!R0 || !R1) return;
+      if (Math.abs(R0[6] - R1[6]) + Math.abs(R0[7] - R1[7]) + Math.abs(R0[8] - R1[8]) + Math.abs(R0[0] - R1[0]) > 0.02) return;
+      var g = [-R0[6], -R0[7], -R0[8]], p0 = AR.poseFromCorners(corners, 1, aspect, cam.K);
+      if (!p0 || p0.R[8] > 0.9) return; // nearly head-on: the zoom cannot be told apart
+      FS.forEach(function (f, i) {
+        var p = AR.poseFromCorners(corners, 1, aspect, { fx: f * LONG, fy: f * LONG, cx: vw / 2, cy: vh / 2 });
+        if (p) fsc[i] = fsc[i] * 0.98 + (1 - (p.R[2] * g[0] + p.R[5] * g[1] + p.R[8] * g[2]));
+      });
+      if (++fN < 90 || fUp) return; // decide once, early, while the phone is still: every change nudges the scene
+      var b = 0; fsc.forEach(function (x, i) { if (x < fsc[b]) b = i; });
+      var f = FS[b]; if (b > 0 && b < FS.length - 1) { var den = fsc[b - 1] - 2 * fsc[b] + fsc[b + 1]; if (den > 0) f += 0.025 * (fsc[b - 1] - fsc[b + 1]) / den; }
+      fUp = 1; if (Math.abs(f * LONG - cam.K.fx) < 0.06 * cam.K.fx) return; // the guess is close enough: keep it
+      var fx = f * LONG; cam.K = { fx: fx, fy: fx, cx: cam.K.cx, cy: cam.K.cy }; cam.focal = fx / LONG;
+    }
+    function roomOf(pose, R) { // camera pose -> { psi, p } in the room
+      var x = [R[0] * pose.R[0] + R[1] * pose.R[3] + R[2] * pose.R[6], R[3] * pose.R[0] + R[4] * pose.R[3] + R[5] * pose.R[6]];
+      var t = pose.t; return { psi: Math.atan2(x[1], x[0]), p: [R[0] * t[0] + R[1] * t[1] + R[2] * t[2], R[3] * t[0] + R[4] * t[1] + R[5] * t[2], R[6] * t[0] + R[7] * t[1] + R[8] * t[2]] };
+    }
+    function poseOf(st, R) { // { psi, p } -> camera pose, card lying flat
+      var c = Math.cos(st.psi), sn = Math.sin(st.psi), W = [[c, sn, 0], [sn, -c, 0], [0, 0, -1]]; // card X, Y, Z in the room
+      var col = W.map(function (w) { return [R[0] * w[0] + R[3] * w[1] + R[6] * w[2], R[1] * w[0] + R[4] * w[1] + R[7] * w[2], R[2] * w[0] + R[5] * w[1] + R[8] * w[2]]; });
+      var p = st.p, t = [R[0] * p[0] + R[3] * p[1] + R[6] * p[2], R[1] * p[0] + R[4] * p[1] + R[7] * p[2], R[2] * p[0] + R[5] * p[1] + R[8] * p[2]];
+      return { R: [col[0][0], col[1][0], col[2][0], col[0][1], col[1][1], col[2][1], col[0][2], col[1][2], col[2][2]], t: t, K: cam.K, leveled: true };
+    }
+    function roomUpdate(pose, ft, now) { // one camera measurement into the room filter; false = rejected as a glitch
+      var turning = false, R0 = rwcAt(ft), R1 = rwcAt(ft - 60);
+      if (R0 && R1) turning = Math.acos(Math.min(1, (R0[0] * R1[0] + R0[4] * R1[4] + R0[8] * R1[8] + R0[1] * R1[1] + R0[3] * R1[3] + R0[2] * R1[2] + R0[6] * R1[6] + R0[5] * R1[5] + R0[7] * R1[7] - 1) / 2)) > 0.02;
+      if (turning) TDS.forEach(function (d, i) { // under the right delay, the card stays put while the phone turns
+        var Rd = rwcAt(ft - d); if (!Rd) return; var m = roomOf(pose, Rd), q = tdPrev[i];
+        if (q) tdScore[i] = tdScore[i] * 0.97 + Math.abs(wrapA(m.psi - q.psi)) * 3 + Math.hypot(m.p[0] - q.p[0], m.p[1] - q.p[1], m.p[2] - q.p[2]) / Math.max(1, Math.hypot(q.p[0], q.p[1], q.p[2]));
+        tdPrev[i] = m;
+      });
+      else tdPrev = TDS.map(function () { return null; });
+      var best = 0; tdScore.forEach(function (x, i) { if (x < tdScore[best]) best = i; }); if (tdScore[best] > 0) td = TDS[best];
+      var R = rwcAt(ft - td); if (!R) return false;
+      var m = roomOf(pose, R);
+      if (room) {
+        var dpsi = wrapA(m.psi - room.psi), dp = Math.hypot(m.p[0] - room.p[0], m.p[1] - room.p[1], m.p[2] - room.p[2]), L = Math.hypot(room.p[0], room.p[1], room.p[2]);
+        if (Math.abs(dpsi) > 0.3 || dp > 0.25 * L) { if (++room.bad < 3) return false; room = null; } // one odd frame: skip it
+        else m.psi = room.psi + dpsi; // keep psi continuous
+      }
+      if (!room) { fPsi.reset(); fP.reset(); }
+      var a = fPsi.step([[m.psi, 0]], now / 1000)[0][0], b = fP.step([[m.p[0], m.p[1]], [m.p[2], 0]], now / 1000);
+      room = { psi: a, p: [b[0][0], b[0][1], b[1][0]], bad: 0 };
+      return true;
+    }
     cam.mats.push({ delete: function () { if (fl.prevG) fl.prevG.delete(); if (fl.pts) fl.pts.delete(); } });
     function seed(g, q) { // corners to follow, inside the card only
       if (fl.pts) { fl.pts.delete(); fl.pts = null; }
@@ -290,9 +378,10 @@
           }
         }
         if (fl.prevG) fl.prevG.delete(); fl.prevG = gray.clone();
+        var ft = frameTime(), useRoom = !!rwcAt(ft);
         if (c) {
           if (!smoothC) filt.reset();
-          smoothC = filt.step(c, t / 1000);
+          smoothC = useRoom ? c : filt.step(c, t / 1000); // with the phone's sensor the smoothing happens in the room instead
           prev = c; misses = 0;
           var out = smoothC;
           if (glide) {
@@ -301,12 +390,15 @@
             out = smoothC.map(function (p, i) { return [glide.from[i][0] + (p[0] - glide.from[i][0]) * e, glide.from[i][1] + (p[1] - glide.from[i][1]) * e]; });
             if (u >= 1) glide = null;
           }
-          var pose = arPose(out, cam.aspect);
-          if (pose) scene.setARPose(pose);
-        } else if (++misses > 4) { scene.setARPose(null); prev = null; smoothC = null; if (fl.pts) { fl.pts.delete(); fl.pts = null; } fl.n = 0; }
+          var pose = arPose(out, cam.aspect, ft - td);
+          if (pose && useRoom) learnFocal(out, cam.aspect, ft - td);
+          if (pose && useRoom && !glide) { if (roomUpdate(pose, ft, t) || !room) { /* drawn below */ } }
+          else if (pose) { room = null; scene.setARPose(pose); }
+        } else if (++misses > 4) { scene.setARPose(null); prev = null; smoothC = null; room = null; if (fl.pts) { fl.pts.delete(); fl.pts = null; } fl.n = 0; }
         var md = document.body.dataset.mode; $('arLost').hidden = scene.arVisible || (md !== 'attack' && md !== 'defend' && md !== 'viewer' && md !== 'intro' && md !== 'result');
         lastEnd = performance.now();
       }
+      if (room && misses === 0) { var Rn = rwcAt(frameTime() - td); if (Rn) scene.setARPose(poseOf(room, Rn)); }
       requestAnimationFrame(step);
     }
     requestAnimationFrame(step);
@@ -391,5 +483,5 @@
     cam = null; $('arLost').hidden = true;
   }
 
-  root.CardARMode = { camera: camera, photo: photo, stop: stop, loadCV: loadCV, askMotion: askMotion, setTestGravity: function (g) { gravTest = g; }, get leveled() { return !!gravNow(); }, get live() { return !!(cam && cam.running); } };
+  root.CardARMode = { camera: camera, photo: photo, stop: stop, loadCV: loadCV, askMotion: askMotion, setTestOrientation: function (f) { oriTest = f; }, get leveled() { return !!gravNow(); }, get focal() { return cam && cam.focal; }, get live() { return !!(cam && cam.running); } };
 })(this);

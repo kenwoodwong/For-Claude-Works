@@ -26,7 +26,7 @@
   // AR layouts around the real card (1 unit wide): beside it, both on it, or past its two short ends
   var AR_LAYOUTS = {
     // the whole duel on the table: P1 pops out of the real card, P2 on a hologram card across a holo play mat
-    field:  { p1: [0, 0, 0], p2: [0, 0, -2.6], size: 0.72, card: 1.14, realP1: true, mat: true },
+    field:  { p1: [0, 0, 0], p2: [0, 0, -2.3], size: 0.72, card: 1.14, realP1: true, mat: true },
     beside: { p1: [-0.95, 0, 0.35], p2: [0.95, 0, -0.35], size: 0.7, card: 0.75 },
     on:     { p1: [-0.2, 0, 0.42],  p2: [0.2, 0, -0.42],  size: 0.5, card: 0 },
     ends:   { p1: [-0.3, 0, 1.3],   p2: [0.3, 0, -1.3],   size: 0.7, card: 0.75 }

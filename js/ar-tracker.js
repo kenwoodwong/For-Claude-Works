@@ -88,6 +88,20 @@
                a[3] * a[7] - a[4] * a[6], a[1] * a[6] - a[0] * a[7], a[0] * a[4] - a[1] * a[3]];
     return [0, 1, 2].map(function (i) { return (inv[i * 3] * b[0] + inv[i * 3 + 1] * b[1] + inv[i * 3 + 2] * b[2]) / det; });
   }
+  // the same pose by OpenCV's IPPE (Collins & Bartoli 2014): an exact plane-pose solve, less sensitive to corner noise
+  function poseIPPE(cv, corners, cardW, cardH, K) {
+    var hw = cardW / 2, hh = cardH / 2, op = null, ip = null, cm = null, dc = null, rv = null, tv = null, Rm = null;
+    try {
+      op = cv.matFromArray(4, 1, cv.CV_64FC3, [-hw, -hh, 0, hw, -hh, 0, hw, hh, 0, -hw, hh, 0]);
+      ip = cv.matFromArray(4, 1, cv.CV_64FC2, [].concat.apply([], corners));
+      cm = cv.matFromArray(3, 3, cv.CV_64F, [K.fx, 0, K.cx, 0, K.fy, K.cy, 0, 0, 1]); dc = cv.Mat.zeros(4, 1, cv.CV_64F);
+      rv = new cv.Mat(); tv = new cv.Mat(); Rm = new cv.Mat();
+      if (!cv.solvePnP(op, ip, cm, dc, rv, tv, false, cv.SOLVEPNP_IPPE)) return null;
+      cv.Rodrigues(rv, Rm); var R = Array.prototype.slice.call(Rm.data64F), t = Array.prototype.slice.call(tv.data64F);
+      return t[2] > 0 ? { R: R, t: t, K: K } : null;
+    } catch (e) { return null; }
+    finally { [op, ip, cm, dc, rv, tv, Rm].forEach(function (m) { if (m) m.delete(); }); }
+  }
   // card-frame point -> [u, v, depth]
   function projectCard(pose, X, Y, Z) {
     var R = pose.R, t = pose.t, K = pose.K;
@@ -267,7 +281,7 @@
     return { x: mx, y: my, nx: -Math.sin(th), ny: Math.cos(th) };
   }
 
-  var api = { createTracker: createTracker, findCardQuad: findCardQuad, poseFromCorners: poseFromCorners, levelPose: levelPose, projectCard: projectCard,
+  var api = { createTracker: createTracker, findCardQuad: findCardQuad, poseFromCorners: poseFromCorners, levelPose: levelPose, poseIPPE: poseIPPE, projectCard: projectCard,
     guessK: guessK, orderCorners: orderCorners, quadOk: quadOk, homography4: homography4, applyH: applyH };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.CardAR = api;

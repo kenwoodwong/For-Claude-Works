@@ -56,6 +56,17 @@ AR (the whole duel on your table)
   With it, the tilt of the table comes from gravity and the card only gives its position and turn, so the far side of the
   mat and the HP panel stop wobbling (about 15x less in tests). The card also has to lie flat before it locks.
   Without the sensor it falls back to the camera alone.
+- v11, from the Safari AR research notes:
+  - Card pose from OpenCV's IPPE plane solve (solvePnP, SOLVEPNP_IPPE) instead of a homography: 2-3x less shake on its own.
+  - With the motion sensor, smoothing happens in the room, not on the 4 corners: the card's turn and position are filtered
+    there, and every screen frame re-draws them with the phone's newest orientation, so quick turns of the phone don't lag.
+  - Camera frames are timed with requestVideoFrameCallback, and the delay between sensor and camera is learned while the
+    phone turns.
+  - The camera's zoom is not told to web pages: while the phone is still the page checks its guess against gravity once
+    and corrects it if it is more than 6% off.
+  - A frame that jumps too far is skipped; three in a row start the filter fresh.
+  - The far card sits a little closer (2.3 card widths), so the far side wobbles less.
+  - In tests the far side of the mat and the HP panel now shake about 0.3-0.5 px, down from 5-9 px in v9.
 - Script tags carry ?v= so phones fetch new code after an update.
 - Steadiness: between full feature matches the page follows the card's own texture frame to frame (optical flow),
   re-matches every 8 frames to stop drift, and smooths the corners with a One Euro filter (steady when still, quick when moving).
