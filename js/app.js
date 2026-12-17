@@ -59,7 +59,7 @@
     const f = e.target.files && e.target.files[0]; e.target.value = ''; if (!f) return;
     blip(660, .08); $('title').hidden = true; ARM.photo(f, { scene, onReady: start, onCancel: toTitle });
   });
-  $('arCamBtn').onclick = () => { blip(660, .08); $('title').hidden = true; ARM.camera({ scene, onReady: start, onCancel: toTitle }); };
+  $('arCamBtn').onclick = () => { blip(660, .08); $('title').hidden = true; arFlow = true; syncModelBtn(); ARM.camera({ scene, onReady: start, onCancel: toTitle }); };
 
   // rules sheet, built from the config so it always matches the engine
   function renderRules() {
@@ -110,7 +110,7 @@
     scene.setCreatures(C[st.pick.p1], C[st.pick.p2]); scene.reset();
     $('meName').textContent = 'P1 · ' + C[st.pick.p1].name; $('cpuName').textContent = C[st.pick.p2].name + ' · P2';
     $('title').hidden = true; $('result').hidden = true; $('curtain').hidden = true; $('hud').hidden = false; $('uiBtn').hidden = false;
-    hud();
+    hud(); syncModelBtn();
     // AR: nothing shows until the card is found; then the mat unrolls and both creatures pop out of their cards
     if (scene.inAR) { document.body.dataset.mode = 'intro'; scene.setMode('title'); }
     scene.popIn().then(next);
@@ -201,7 +201,7 @@
   $('againBtn').onclick = () => start();
   function toTitle() {
     ARM.stop(); scene.setAR(null); syncPicks(); $('lab').hidden = true; lab.ar = false;
-    $('result').hidden = true; $('hud').hidden = true; $('uiBtn').hidden = true; $('duelModelBtn').hidden = true; toast(''); document.body.dataset.mode = 'title'; scene.setMode('title'); scene.reset(); $('title').hidden = false;
+    $('result').hidden = true; $('hud').hidden = true; $('uiBtn').hidden = true; arFlow = false; syncModelBtn(); toast(''); document.body.dataset.mode = 'title'; scene.setMode('title'); scene.reset(); $('title').hidden = false;
   }
   $('swapBtn').onclick = toTitle;
 
@@ -232,7 +232,8 @@
     finally { model.busy = false; }
   }
   $('glbFile2').addEventListener('change', (e) => {
-    const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f && !model.busy) swapInDuel(f);
+    const f = e.target.files && e.target.files[0]; e.target.value = ''; if (!f || model.busy) return;
+    if (inDuel()) swapInDuel(f); else loadBeforeDuel(f);
   });
   $('glbFile').addEventListener('change', async (e) => {
     const f = e.target.files && e.target.files[0]; e.target.value = ''; if (!f || model.busy) return;
@@ -260,7 +261,7 @@
     st.pick[side] = model.idx; if (st.pick[side === 'p1' ? 'p2' : 'p1'] === model.idx) st.pick[side === 'p1' ? 'p2' : 'p1'] = side === 'p1' ? 1 : 0;
     pendingSwap = side;
     toast(C[model.idx].name + ' is in. ' + PLAYER[side] + "'s creature changes now; HP and round stay the same.", 3500);
-    applySwap();
+    applySwap(); syncModelBtn();
   }
   function applySwap() { // never in the middle of an attack: the moves hold on to the creature that started them
     if (!pendingSwap || st.busy || document.body.dataset.mode === 'intro') return;
@@ -269,7 +270,32 @@
     $('meName').textContent = 'P1 · ' + C[st.pick.p1].name; $('cpuName').textContent = C[st.pick.p2].name + ' · P2';
     hud();
   }
-  const syncModelBtn = () => { $('duelModelBtn').hidden = !inDuel(); };
+  // before the card lands (camera AR, still looking for the card): the new model is the one that pops up
+  async function loadBeforeDuel(f) {
+    if (!/\.glb$/i.test(f.name)) { toast('Pick a .glb file (binary glTF).', 2500); return; }
+    toast('Loading ' + f.name + '…');
+    const buf = await f.arrayBuffer();
+    if (!(await useModel(buf, f.name, true))) { toast($('modelNote').textContent || 'The model could not be loaded.', 4000); return; }
+    store.put('model', { buf, name: f.name });
+    st.pick.p1 = model.idx; if (st.pick.p2 === model.idx) st.pick.p2 = model.idx === 0 ? 1 : 0;
+    toast(C[model.idx].name + ' will pop up on your card.', 3000); syncModelBtn();
+  }
+  // turn a .glb creature 90° if its file faces the wrong way, so the two creatures face each other
+  $('duelTurn').onclick = async () => {
+    if (!model.buf || model.busy) return;
+    const side = st.pick.p1 === model.idx ? 'p1' : st.pick.p2 === model.idx ? 'p2' : null; if (!side) return;
+    model.facing = (model.facing + 90) % 360; try { localStorage.setItem('cardbattle-model-facing', model.facing); } catch (e) {}
+    toast('Turning ' + C[model.idx].name + '…');
+    if (!(await useModel(model.buf, model.name, true))) { toast($('modelNote').textContent || 'The model could not be loaded.', 4000); return; }
+    if (inDuel()) { pendingSwap = side; applySwap(); }
+    toast('Turned 90°. Tap again until it faces the other creature.', 3000);
+  };
+  let arFlow = false;
+  const syncModelBtn = () => {
+    const on = inDuel() || arFlow;
+    $('duelTools').hidden = !on;
+    $('duelTurn').hidden = !(on && model.idx >= 0 && (st.pick.p1 === model.idx || st.pick.p2 === model.idx));
+  };
 
   const LAB = [['idle', 'Idle'], ['walk', 'Walk'], ['pounce', 'Pounce'], ['snap', 'Snap'], ['feint', 'Feint'], ['guard', 'Guard'], ['dodge', 'Dodge'], ['counter', 'Counter'], ['hit', 'Hit'], ['ko', 'KO'], ['win', 'Win']];
   const lab = { side: 'p1', busy: false, ar: false };

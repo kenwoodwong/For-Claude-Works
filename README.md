@@ -47,8 +47,12 @@ AR (the whole duel on your table)
 - Inside Claude the page frame is not allowed to open the camera, so live AR only works when these same files are opened
   from an https website (any static host). Inside Claude use "AR duel (photo)": the card is found in a photo
   (or tap its 4 corners) and the duel is drawn on that still picture.
-- "Model" (top left, during any duel) loads another .glb from the phone. The creature on the card changes on the spot
-  with a small pop; HP and the round stay as they are. If a move is playing, the change waits for it to finish.
+- "Change model" (top left, from the card-slot screen and all through the duel) loads another .glb from the phone.
+  Before the card lands, that model is the one that pops up. Mid-duel the creature changes on the spot with a small pop;
+  HP and the round stay as they are. If a move is playing, the change waits for it to finish.
+- Facing: a 3D model always squares up to the other creature. The flat built-in creatures turn most of the way, so
+  they never go edge-on to the camera. "Turn 90°" (next to Change model) fixes a .glb whose file faces the wrong way.
+- Script tags carry ?v= so phones fetch new code after an update.
 - Steadiness: between full feature matches the page follows the card's own texture frame to frame (optical flow),
   re-matches every 8 frames to stop drift, and smooths the corners with a One Euro filter (steady when still, quick when moving).
   In simulated frames with sensor noise, shake while still dropped from about 5 px to about 2 px (of 1080x1920).

@@ -93,7 +93,8 @@
       var built = root.buildCreaturePoints(def, 2);
       var base = SLOT[side], other = SLOT[side === 'p1' ? 'p2' : 'p1'];
       var to = norm([other[0] - base[0], 0, other[2] - base[2]]);
-      var face = norm([lerp(side === 'p1' ? 1 : -1, to[0], .2), 0, lerp(0, to[2], .2)]);
+      // a 3D model squares up to the other creature; a flat picture creature turns most of the way, so it never goes edge-on to the camera
+      var face = def.model ? to : norm([lerp(side === 'p1' ? 1 : -1, to[0], .4), 0, lerp(0, to[2], .4)]);
       var seeds = new Float32Array(built.pts.length);
       for (var i = 0; i < seeds.length; i++) seeds[i] = Math.random() * 2 - 1;
       return { side: side, def: def, pts: built.pts, cols: built.cols, seeds: seeds,
@@ -278,7 +279,7 @@
     // creature frame -> camera (x right, y down, z ahead), row-major 4x4, and the camera's pixel intrinsics
     function meshView(m) {
       var pc = Math.cos(m.pitch), psn = Math.sin(m.pitch), rc = Math.cos(m.roll), rsn = Math.sin(m.roll);
-      var yaw = m.yaw + (viewer ? 0 : Math.sin(now * 0.9 + (m.side === 'p2' ? 2 : 0)) * 0.22);
+      var yaw = m.yaw + (viewer ? 0 : Math.sin(now * 0.9 + (m.side === 'p2' ? 2 : 0)) * 0.05);
       var c = Math.cos(yaw), s = Math.sin(yaw), fx = m.face[0] * c - m.face[2] * s, fz = m.face[0] * s + m.face[2] * c;
       var breathe = 1 + Math.sin(now * 2.4 + (m.side === 'p2' ? 1 : 0)) * 0.025, sy = m.sy * breathe * (m.fall ? Math.max(0.15, 1 - m.fall * 0.75) : 1);
       var B = [[fx, 0, -fz], [0, 1, 0], [fz, 0, fx]];                         // creature axes in the world
@@ -320,7 +321,7 @@
       if (rig) { p = m.def.model.frame(m, m.lastT ? now - m.lastT : 0, now); m.lastT = now; } // skinned 3D model, posed for this frame
       var n = p.length, buckets = m.cols.map(function () { return []; });
       var pc = Math.cos(m.pitch), psn = Math.sin(m.pitch), rc = Math.cos(m.roll), rsn = Math.sin(m.roll), turn = m.pitch || m.roll;
-      var yaw = m.yaw + Math.sin(now * 0.9 + (m.side === 'p2' ? 2 : 0)) * 0.22;
+      var yaw = m.yaw + Math.sin(now * 0.9 + (m.side === 'p2' ? 2 : 0)) * 0.05;
       var c = Math.cos(yaw), s = Math.sin(yaw), fx = m.face[0] * c - m.face[2] * s, fz = m.face[0] * s + m.face[2] * c;
       var sxv = -fz, szv = fx, breathe = 1 + Math.sin(now * 2.4 + (m.side === 'p2' ? 1 : 0)) * 0.025;
       var bx = m.base[0] + m.off[0], by = m.off[1], bz = m.base[2] + m.off[2], sc = m.scatter, fall = m.fall, GS = SIZE * m.grow;
