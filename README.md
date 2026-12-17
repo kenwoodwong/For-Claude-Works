@@ -38,8 +38,9 @@ Porting to v4.4: keep battle-engine.js as is; drive the existing whole-body lung
 On two pairs of glasses the curtain is not needed: each player picks on their own device.
 
 AR (the whole duel on your table)
-- Lay the card flat, long side pointing away. The page finds it by itself (no tap needed; "Lock card in the box" still works).
-  The duel mat unrolls from the card, Player 1's creature pops up on the real card, Player 2's on a virtual card across
+- While the camera looks for the card, the duel mat already lies on the table (at a typical phone angle) with
+  Player 1's slot glowing and "PLACE YOUR CARD HERE". Lay the card flat in it, long side pointing away. The page finds
+  it by itself (no tap needed; "Lock card in the box" still works), the mat glides onto the real card, and Player 1's creature pops up on the real card, Player 2's on a virtual card across
   the mat, and a floating panel behind the far card shows both HP and the round. The whole battle then plays on the table.
 - Live camera: "AR duel on your table (camera)". The page tracks the card every frame; if it leaves the view the duel
   fades out and a hint asks to point back at it.
@@ -67,3 +68,6 @@ Scene world (x, y up, z towards player 1) maps to card (x, z, -y).
 - Tested with a small rigged test newt (walk clip only) and a 480,000-triangle mesh; not yet with Grok's moss_newt_walkcycle.glb.
 - Mesh tests run headless (stack-gl, WebGL 1) with three 0.152, because three 0.170 skinning needs WebGL 2. The mesh matrix
   matches scene.project() to about 2 px on the card (the rest is the creature's breathing).
+
+iPhone Safari has no way for a web page to detect the table surface itself (no WebXR there), so the mat waits at a
+fixed angle until the card is seen. Real table detection would need Android Chrome (WebXR) or a native iOS app (ARKit).

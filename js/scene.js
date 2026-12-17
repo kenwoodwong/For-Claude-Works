@@ -54,7 +54,7 @@
   function Scene(canvas) {
     var ctx = canvas.getContext('2d'), W = 0, H = 0, dpr = 1, F = 1, CX = 0, CY = 0;
     var camPos = CAMS.title.pos.slice(), camTgt = CAMS.title.tgt.slice(), mode = 'title', cam = 'title', attackerSide = null;
-    var basis = {}, bg = null, tweens = [], sparks = [], texts = [], shake = 0, now = 0;
+    var basis = {}, bg = null, tweens = [], sparks = [], texts = [], shake = 0, now = 0, ghost = false;
     var mons = {}, reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
     var ar = null; // { src, srcW, srcH, cardW, cardH, fitCard, pose, vis, view:{s,ox,oy} }
     var opt = { glow: true, hpTags: false, segBar: false, arLayout: 'field', ko: 'topple' }, hp = { p1: 100, p2: 100 }, maxHp = 100;
@@ -136,7 +136,7 @@
       ctx.fillStyle = '#05080c'; ctx.fillRect(0, 0, W, H);
       var v = ar.view;
       if (ar.src && ar.srcW) { try { ctx.drawImage(ar.src, v.ox, v.oy, ar.srcW * v.s, ar.srcH * v.s); } catch (e) { /* frame not ready */ } }
-      if (!ar.pose || ar.vis <= 0) return;
+      if (!ar.pose || ar.vis <= 0 || ghost) return;
       var hw = ar.cardW / 2, hh = ar.cardH / 2;
       var q = [[-hw, 0, -hh], [hw, 0, -hh], [hw, 0, hh], [-hw, 0, hh]].map(project);
       ctx.save(); ctx.globalAlpha = ar.vis; ctx.strokeStyle = 'rgba(61,224,255,.9)'; ctx.lineWidth = 2.5; ctx.shadowColor = '#3de0ff'; ctx.shadowBlur = 14;
@@ -215,6 +215,22 @@
           });
         });
       });
+      ctx.restore();
+    }
+    // waiting for the card: the mat is already on the table, Player 1's slot glows where the card goes
+    function drawGhost() {
+      ctx.globalAlpha = 0.55 + 0.1 * Math.sin(now * 2); drawMat(1); ctx.globalAlpha = 1;
+      if (mons.p2) drawCard(mons.p2, false);
+      var hw = 0.5, hh = 85 / 110, z = SLOT.p1[2], pulse = 0.5 + 0.5 * Math.sin(now * 4);
+      var q = [[-hw, 0, z - hh], [hw, 0, z - hh], [hw, 0, z + hh], [-hw, 0, z + hh]].map(project);
+      if (q.some(function (p) { return !(p[2] > 0); })) return;
+      ctx.save(); ctx.shadowColor = '#ff9a5c'; ctx.shadowBlur = 10 + 14 * pulse;
+      poly(q); ctx.closePath(); ctx.fillStyle = 'rgba(255,154,92,' + (0.10 + 0.16 * pulse) + ')'; ctx.fill();
+      ctx.setLineDash([10, 8]); ctx.lineDashOffset = -now * 30; ctx.strokeStyle = 'rgba(255,170,110,.95)'; ctx.lineWidth = 3; ctx.stroke(); ctx.setLineDash([]);
+      ctx.shadowBlur = 0;
+      var c = project([0, 0, z + hh + 0.35]);
+      ctx.font = '700 15px "Chakra Petch",sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#ffd2b0';
+      ctx.fillText('PLACE YOUR CARD HERE', c[0], c[1] + 6);
       ctx.restore();
     }
     function drawBeam(m) { // light column out of the card while the creature pops up
@@ -396,6 +412,7 @@
       ctx.translate((Math.random() - .5) * sh, (Math.random() - .5) * sh);
       drawBackground();
       var hideWorld = ar && (!ar.pose || ar.vis <= 0);
+      if (ghost && ar && ar.pose) { drawGhost(); requestAnimationFrame(frame); return; }
       if (pop.want && ar && ar.vis > 0.5 && !pop.t0) pop.t0 = now; // the card has been found: start the entrance
       if (pop.t0) runPop(now - pop.t0);
       ['p1', 'p2'].forEach(function (sd) { var m = mons[sd]; if (m && m.swapT) swapPop(m, now - m.swapT); });
@@ -439,8 +456,8 @@
 
     // entrance timeline (seconds since the card was found)
     function runPop(t) {
-      var P = [mons.p1, mons.p2], start = [0.55, 1.25];
-      pop.mat = Math.min(1, t / 0.7);
+      var P = [mons.p1, mons.p2], start = pop.skipMat ? [0.25, 0.9] : [0.55, 1.25];
+      pop.mat = pop.skipMat ? 1 : Math.min(1, t / 0.7);
       P.forEach(function (m, i) {
         if (!m) return; var u = (t - start[i]) / 0.65;
         m.beam = u < -0.4 ? 0 : u < 0 ? (u + 0.4) / 0.4 : Math.max(0, 1 - u * 0.8);
@@ -470,7 +487,8 @@
     function popIn() {
       if (!ar || reduced) return Promise.resolve();
       ['p1', 'p2'].forEach(function (sd) { var m = mons[sd]; if (m) { m.grow = 0; m.beam = 0; m.popped = false; } });
-      pop.mat = 0; pop.t0 = 0;
+      pop.skipMat = !!ar.matShown; ar.matShown = false; // the slots were already showing: no unroll, creatures come sooner
+      pop.mat = pop.skipMat ? 1 : 0; pop.t0 = 0;
       return new Promise(function (res) { pop.want = res; });
     }
 
@@ -590,6 +608,7 @@
       setBackground: function (img) { bg = img; },
       // opts: { src: video or image, srcW, srcH, cardW, cardH, fitCard }  (null = back to the table)
       setAR: function (opts) {
+        ghost = false;
         ar = opts ? { src: opts.src, srcW: opts.srcW, srcH: opts.srcH, cardW: opts.cardW || 1, cardH: opts.cardH || 85 / 55,
           fitCard: !!opts.fitCard, pose: null, lost: true, vis: 0, view: { s: 1, ox: 0, oy: 0 } } : null;
         applyLayout();
@@ -597,6 +616,8 @@
       // options: { glow, hpTags, arLayout: beside | on | ends }
       setOptions: function (o) { var relayout = o.arLayout && o.arLayout !== opt.arLayout; for (var k in o) opt[k] = o[k]; if (relayout) applyLayout(); },
       setHP: function (v, max) { hp = { p1: v.p1, p2: v.p2 }; if (max) maxHp = max; },
+      setGhost: function (on) { ghost = !!on; if (ar && on) ar.matShown = true; },
+      get ghost() { return ghost; },
       setARPose: function (pose) { if (!ar) return; if (pose) { ar.pose = pose; ar.lost = false; } else ar.lost = true; }, // null = card lost: fade out at the last pose
       get arVisible() { return !!(ar && ar.pose && !ar.lost); },
       get arPose() { return ar ? ar.pose : null; },

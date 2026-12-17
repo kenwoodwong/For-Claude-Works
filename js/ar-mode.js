@@ -87,8 +87,17 @@
 
   // Live: look for the card by itself (any card-shaped rectangle, seen 3 times in a row), then lock on to it.
   // "Lock card" with the dashed box stays as a manual fallback.
+  // Before the card is down: show the mat on the table at a typical phone angle, with Player 1's slot glowing.
+  // When the card is found the mat glides onto it and the creatures pop up.
+  function ghostCorners() {
+    var v = cam.video, K = AR.guessK(v.videoWidth, v.videoHeight), a = -50 * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
+    var pose = { R: [1, 0, 0, 0, ca, -sa, 0, sa, ca], t: [0, 0.9, 5.2], K: K }, h = CARD_ASPECT / 2;
+    return [[-.5, -h], [.5, -h], [.5, h], [-.5, h]].map(function (q) { var p = AR.projectCard(pose, q[0], q[1], 0); return [p[0], p[1]]; });
+  }
   function lockScreen(cv, o, back) {
-    panel('Put your card flat on the table, long side pointing away from you, and aim the camera at it. It locks on by itself.', [
+    var g = ghostCorners(); cam.ghost = g; cam.K = AR.guessK(cam.video.videoWidth, cam.video.videoHeight);
+    o.scene.setGhost(true); o.scene.setARPose(AR.poseFromCorners(g, 1, CARD_ASPECT, cam.K));
+    panel('Lay your card flat in the glowing slot, long side pointing away from you. Your creature pops up as soon as the camera sees it.', [
       { label: 'Lock card in the box', fn: function () { lock(cv, o, back); } },
       { label: 'Back', fn: back }], { guide: true });
     autoScan(cv, o, back);
@@ -135,8 +144,8 @@
     [rgba, gray, ref, src, dst, M].forEach(function (mm) { mm.delete(); });
     if (!r.ok) { $('arTxt').textContent = 'That card is too plain to follow. Try one with more printing, or brighter light.'; setTimeout(function () { if (cam) autoScan(cv, o, back); }, 1200); return; }
     cam.aspect = CARD_ASPECT; cam.K = AR.guessK(vw, vh);
-    closePanel(); startTracking(cv, o.scene, corners);
-    o.scene.setARPose(AR.poseFromCorners(corners, 1, CARD_ASPECT, cam.K));
+    closePanel(); o.scene.setGhost(false); startTracking(cv, o.scene, corners, cam.ghost);
+    if (!cam.ghost) o.scene.setARPose(AR.poseFromCorners(corners, 1, CARD_ASPECT, cam.K));
     o.onReady();
   }
 
@@ -154,11 +163,11 @@
     var r = cam.tracker.setReference(gray); rgba.delete(); gray.delete();
     if (!r.ok) { $('arTxt').textContent = 'Not enough detail to lock on. Try brighter light, or a card with more printing, then tap Lock again.'; autoScan(cv, o, back); return; }
     cam.aspect = rh / REF_W; cam.K = AR.guessK(vw, vh);
-    closePanel(); startTracking(cv, o.scene);
+    closePanel(); o.scene.setGhost(false); o.scene.setARPose(null); startTracking(cv, o.scene);
     o.onReady();
   }
 
-  function startTracking(cv, scene, first) {
+  function startTracking(cv, scene, first, glideFrom) {
     // Full frame when the card is lost; otherwise only the area around where it was last seen, at higher detail.
     // A small card in a big frame gets few features of its own, so searching near it keeps the fit tight.
     var v = cam.video, vw = v.videoWidth, vh = v.videoHeight, k = Math.min(1, PROC_LONG / Math.max(vw, vh));
@@ -191,6 +200,7 @@
     // A full match still runs every few frames to stop slow drift, and whenever the flow loses the card.
     var fl = { prevG: null, pts: null, n: 0, since: 0, miss: 0 }, lk = { win: new cv.Size(21, 21), crit: new cv.TermCriteria(cv.TermCriteria_EPS | cv.TermCriteria_COUNT, 20, 0.03) };
     var filt = oneEuro(1.2, 0.015, 1.0), smoothC = null;
+    var glide = glideFrom ? { from: glideFrom, t0: 0 } : null; // the mat glides from the slot onto the real card
     cam.mats.push({ delete: function () { if (fl.prevG) fl.prevG.delete(); if (fl.pts) fl.pts.delete(); } });
     function seed(g, q) { // corners to follow, inside the card only
       if (fl.pts) { fl.pts.delete(); fl.pts = null; }
@@ -238,10 +248,11 @@
         fl.since++;
         if (!c || fl.since >= 8 || fl.n < 40) { // fresh match: to correct drift, or because the flow lost the card
           var m = (prev && roiTrack(prev)) || fullTrack();
+          if (m && !prev) m = roiTrack(m) || m; // just found again: look closer around it straight away
           if (m && c) {
             var d = Math.max.apply(null, m.map(function (p, i) { return Math.hypot(p[0] - c[i][0], p[1] - c[i][1]); }));
             // close: pull the flow towards the match; far: the flow drifted, take the match
-            c = d < size * 0.12 ? c.map(function (p, i) { return [p[0] + (m[i][0] - p[0]) * 0.5, p[1] + (m[i][1] - p[1]) * 0.5]; }) : m;
+            var wgt = d < size * 0.04 ? 0.25 : d < size * 0.12 ? 0.6 : 1; c = c.map(function (p, i) { return [p[0] + (m[i][0] - p[0]) * wgt, p[1] + (m[i][1] - p[1]) * wgt]; });
           } else if (m) c = m;
           if (m) { fl.miss = 0; seed(gray, c); fl.since = 0; }
           else if (c) { // the flow still has something, but the card itself was not recognised: try again soon, give up after 3 tries
@@ -253,7 +264,14 @@
           if (!smoothC) filt.reset();
           smoothC = filt.step(c, t / 1000);
           prev = c; misses = 0;
-          var pose = AR.poseFromCorners(smoothC, 1, cam.aspect, cam.K);
+          var out = smoothC;
+          if (glide) {
+            if (!glide.t0) glide.t0 = t;
+            var u = Math.min(1, (t - glide.t0) / 450), e = 1 - Math.pow(1 - u, 3);
+            out = smoothC.map(function (p, i) { return [glide.from[i][0] + (p[0] - glide.from[i][0]) * e, glide.from[i][1] + (p[1] - glide.from[i][1]) * e]; });
+            if (u >= 1) glide = null;
+          }
+          var pose = AR.poseFromCorners(out, 1, cam.aspect, cam.K);
           if (pose) scene.setARPose(pose);
         } else if (++misses > 4) { scene.setARPose(null); prev = null; smoothC = null; if (fl.pts) { fl.pts.delete(); fl.pts = null; } fl.n = 0; }
         var md = document.body.dataset.mode; $('arLost').hidden = scene.arVisible || (md !== 'attack' && md !== 'defend' && md !== 'viewer' && md !== 'intro' && md !== 'result');
